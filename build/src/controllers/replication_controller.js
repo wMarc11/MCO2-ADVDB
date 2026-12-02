@@ -1,287 +1,195 @@
+const express = require('express');
 const cfg = require('../config');
 const db = require('../db');
+const repl = require('./replication_helpers');
+const transport = require('./transport');
 
-const REPLICA_HEADER = 'x-replica';
-const SECRET_HEADER = 'x-replication-secret';
+const { HttpError } = repl;
+const router = express.Router();
 
-const TRIP_COLUMNS = [
-  'vendor_name',
-  'tpep_pickup_datetime',
-  'tpep_dropoff_datetime',
-  'trip_distance',
-  'total_amount',
-];
-const NUMERIC_COLUMNS = ['trip_distance', 'total_amount'];
-const DATETIME_COLUMNS = ['tpep_pickup_datetime', 'tpep_dropoff_datetime'];
-
-function parseTripId(value) {
-  if (value === null || value === undefined || String(value).trim() === '') return null;
-  const n = Number(value);
-  return Number.isSafeInteger(n) && n >= 0 ? n : null;
+function wrap(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 }
 
-function normalizeBody(body) {
-  return body && typeof body === 'object' && !Array.isArray(body) ? body : {};
+function idFromRequest(req) {
+  if (req.params && req.params.id !== undefined) return req.params.id;
+  if (req.query && req.query.trip_id !== undefined) return req.query.trip_id;
+  if (req.body && req.body.trip_id !== undefined) return req.body.trip_id;
+  return null;
 }
 
-function pickFields(body, keys) {
-  const fields = {};
-  for (const key of keys) {
-    if (Object.prototype.hasOwnProperty.call(body, key)) fields[key] = body[key];
-  }
-  return fields;
-}
-
-function isDateTime(value) {
-  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(value);
-}
-
-function validateFields(fields, requireAll) {
-  const errors = [];
-
-  if (requireAll || Object.prototype.hasOwnProperty.call(fields, 'trip_id')) {
-    if (parseTripId(fields.trip_id) === null) {
-      errors.push('trip_id is required and must be a non-negative integer');
-    } else {
-      fields.trip_id = parseTripId(fields.trip_id);
-    }
+/**
+ * Accepts a user write at this node. If this node owns the row, the write and
+ * its outbox note happen in one local transaction. Otherwise the write is
+ * forwarded to the owner, with hera as the fallback.
+ */
+async function submit(op, tripId, fields, isolation) {
+  if (op === 'insert' && (tripId === null || tripId === undefined || tripId === '')) {
+    return repl.writeLocal('insert', null, fields, { isolation });
   }
 
-  if (requireAll || Object.prototype.hasOwnProperty.call(fields, 'vendor_name')) {
-    if (typeof fields.vendor_name !== 'string' || fields.vendor_name.trim() === '') {
-      errors.push('vendor_name is required and must be a non-empty string');
-    }
+  const id = repl.parseTripId(tripId);
+  if (cfg.ownsRow(cfg.nodeId, id)) {
+    return repl.writeLocal(op, id, fields, { isolation });
   }
 
-  for (const column of DATETIME_COLUMNS) {
-    if ((requireAll || Object.prototype.hasOwnProperty.call(fields, column)) && !isDateTime(fields[column])) {
-      errors.push(`${column} must be a datetime string`);
-    }
-  }
+  const owner = cfg.ownerOf(id);
+  const candidates = [owner, 'hera'].filter((node) => node !== cfg.nodeId);
+  let lastUnreachable = null;
 
-  for (const column of NUMERIC_COLUMNS) {
-    if (requireAll || Object.prototype.hasOwnProperty.call(fields, column)) {
-      const value = Number(fields[column]);
-      if (String(fields[column]).trim() === '' || !Number.isFinite(value)) {
-        errors.push(`${column} must be a finite number`);
-      } else {
-        fields[column] = value;
-      }
-    }
-  }
-
-  return errors;
-}
-
-function isReplicaRequest(req) {
-  if (req.get(REPLICA_HEADER) !== '1') return false;
-  if (cfg.replicationSecret && req.get(SECRET_HEADER) !== cfg.replicationSecret) {
-    const err = new Error('Invalid replication secret');
-    err.status = 403;
-    throw err;
-  }
-  return true;
-}
-
-function normalizeUrl(url) {
-  if (!url) return null;
-  const trimmed = String(url).trim().replace(/\/+$/, '');
-  if (!trimmed) return null;
-  return /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
-}
-
-async function applyInsert(row, replica) {
-  return db.createTransaction(async (conn) => {
-    const columns = Object.keys(row);
-    const sql = replica
-      ? `INSERT INTO trips SET ? ON DUPLICATE KEY UPDATE ${columns.map((column) => `${column} = ?`).join(', ')}`
-      : 'INSERT INTO trips SET ?';
-    const params = replica ? [row, ...columns.map((column) => row[column])] : [row];
-
+  for (const node of candidates) {
     try {
-      const [result] = await conn.query(sql, params);
-      return { applied: result.affectedRows > 0, duplicate: false };
+      const { data } = await transport.post(node, '/internal/write', {
+        op,
+        id,
+        fields,
+        isolation,
+      });
+      return { ...data, forwarded_from: cfg.nodeId };
     } catch (err) {
-      if (err.code === 'ER_DUP_ENTRY') return { applied: false, duplicate: true };
-      throw err;
+      if (!err.unreachable && err.status !== 503) {
+        throw new HttpError(err.status || 502, err.message);
+      }
+      lastUnreachable = err;
     }
+  }
+
+  throw new HttpError(
+    503,
+    `Neither ${owner} nor hera is available; write not accepted (${lastUnreachable?.message || 'no route'})`
+  );
+}
+
+async function insertRecord(req, res) {
+  const { trip_id: tripId, isolation, ...fields } = req.body || {};
+  const result = await submit('insert', tripId ?? null, fields, isolation);
+  res.status(201).json(result);
+}
+
+async function updateRecord(req, res) {
+  const { isolation, trip_id: bodyTripId, ...fields } = req.body || {};
+  const result = await submit('update', idFromRequest(req) ?? bodyTripId, fields, isolation);
+  res.json(result);
+}
+
+async function deleteRecord(req, res) {
+  const result = await submit('delete', idFromRequest(req), {}, req.query?.isolation || req.body?.isolation);
+  res.json(result);
+}
+
+async function readRecord(req, res) {
+  const id = repl.parseTripId(idFromRequest(req));
+
+  if (cfg.ownsRow(cfg.nodeId, id)) {
+    const [row] = await db.query(
+      'SELECT * FROM trips WHERE trip_id = ? AND is_deleted = 0',
+      [id]
+    );
+    if (!row) throw new HttpError(404, `Trip ${id} not found`);
+    return res.json({ node: cfg.nodeId, served_by: cfg.nodeId, row });
+  }
+
+  const candidates = [cfg.ownerOf(id), 'hera'].filter((node) => node !== cfg.nodeId);
+  let lastError = null;
+
+  for (const node of candidates) {
+    try {
+      const { status, data } = await transport.get(node, `/api/trips/${id}`);
+      return res.status(status).json({
+        ...data,
+        node: cfg.nodeId,
+        served_by: data.served_by || node,
+      });
+    } catch (err) {
+      if (!err.unreachable && err.status !== 503 && err.status !== 404) throw err;
+      lastError = err;
+    }
+  }
+
+  throw new HttpError(
+    503,
+    `No node holding trip ${id} is reachable (${lastError?.message || 'no route'})`
+  );
+}
+
+async function outbox(req, res) {
+  const status = req.query.status === 'APPLIED'
+    ? 'APPLIED'
+    : req.query.status === 'ALL' ? null : 'PENDING';
+  const limit = Math.max(1, Math.min(Number(req.query.limit) || 50, 500));
+  const rows = await db.query(
+    `SELECT note_id, origin_node, operation, trip_id, target_node, status, attempts,
+            last_error, created_at, applied_at
+     FROM outbox ${status ? 'WHERE status = ?' : ''}
+     ORDER BY note_id DESC LIMIT ?`,
+    status ? [status, limit] : [limit]
+  );
+  res.json({ node: cfg.nodeId, rows });
+}
+
+async function getNodeState(req, res) {
+  res.json({
+    node: cfg.nodeId,
+    block_inbound: await repl.getFlag('block_inbound'),
+    block_outbound: await repl.getFlag('block_outbound'),
   });
 }
 
-async function applyUpdate(tripId, fields) {
-  return db.createTransaction(async (conn) => {
-    const [result] = await conn.query('UPDATE trips SET ? WHERE trip_id = ?', [fields, tripId]);
-    return result.affectedRows > 0;
-  });
-}
-
-async function applyDelete(tripId) {
-  return db.createTransaction(async (conn) => {
-    const [result] = await conn.query('DELETE FROM trips WHERE trip_id = ?', [tripId]);
-    return result.affectedRows > 0;
-  });
-}
-
-async function findRecord(tripId) {
-  const rows = await db.query('SELECT * FROM trips WHERE trip_id = ?', [tripId]);
-  return rows[0] || null;
-}
-
-async function sendReplica(op, payload, nodeId) {
-  const base = normalizeUrl(cfg.peers[nodeId]);
-  if (!base) {
-    return { id: nodeId, ok: false, status: 0, error: `No URL configured for ${nodeId}` };
+async function setNodeState(req, res) {
+  for (const name of ['block_inbound', 'block_outbound']) {
+    if (typeof req.body?.[name] === 'boolean') await repl.setFlag(name, req.body[name]);
   }
+  await getNodeState(req, res);
+}
 
-  try {
-    const res = await fetch(`${base}/replicate/records/${op}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        [REPLICA_HEADER]: '1',
-        ...(cfg.replicationSecret ? { [SECRET_HEADER]: cfg.replicationSecret } : {}),
-      },
-      body: JSON.stringify(payload),
-      signal: AbortSignal.timeout(cfg.replicationTimeoutMs),
-    });
-    return { id: nodeId, ok: res.ok, status: res.status };
-  } catch (err) {
-    return { id: nodeId, ok: false, status: 0, error: err.message };
+async function flush(req, res) {
+  res.json({ node: cfg.nodeId, ...(await repl.tick({ force: true })) });
+}
+
+async function receiveEvent(req, res) {
+  const status = await repl.applyEvent(req.body);
+  res.json({ node: cfg.nodeId, status });
+}
+
+async function receiveWrite(req, res) {
+  const { op, id, fields, isolation } = req.body || {};
+  const result = await repl.writeLocal(op, id ?? null, fields || {}, { isolation });
+  res.json({ ...result, handled_by: cfg.nodeId });
+}
+
+// Public API for trip writes and reads.
+router.post('/api/trips', wrap(insertRecord));
+router.put('/api/trips/:id', wrap(updateRecord));
+router.delete('/api/trips/:id', wrap(deleteRecord));
+router.get('/api/trips/:id', wrap(readRecord));
+
+// Operational/debug endpoints.
+router.get('/api/outbox', wrap(outbox));
+router.get('/api/node-state', wrap(getNodeState));
+router.post('/api/node-state', wrap(setNodeState));
+router.post('/api/replication/flush', wrap(flush));
+
+// Internal traffic must be authenticated and can be paused for failure tests.
+router.use('/internal', wrap(async (req, res, next) => {
+  if (req.get('x-internal-token') !== cfg.internalToken) {
+    throw new HttpError(403, 'Bad internal token');
   }
-}
+  if (await repl.getFlag('block_inbound')) {
+    throw new HttpError(503, `${cfg.nodeId} is not accepting traffic (block_inbound)`);
+  }
+  next();
+}));
 
-async function fanOut(op, payload) {
-  const peers = cfg.nodes.filter((id) => id !== cfg.nodeId);
-  return Promise.all(peers.map((id) => sendReplica(op, payload, id)));
-}
+router.post('/internal/replicate', wrap(receiveEvent));
+router.post('/internal/write', wrap(receiveWrite));
 
-function replicationFailure(results) {
-  const failed = results.filter((result) => !result.ok && result.status !== 404);
-  return failed.length ? { error: 'Replication failed', failed } : null;
-}
-
-function respondWithError(res, err) {
-  console.error(err);
-  res.status(err.status || 500).json({ error: err.message });
-}
-
-const replicationController = {
-  insertRecord: async (req, res) => {
-    try {
-      const replica = isReplicaRequest(req);
-      const row = pickFields(normalizeBody(req.body), ['trip_id', ...TRIP_COLUMNS]);
-      const errors = validateFields(row, true);
-      if (errors.length) return res.status(400).json({ error: errors.join('; ') });
-
-      const local = await applyInsert(row, replica);
-      if (replica) {
-        return res.json({ message: 'replicated', inserted: local.applied });
-      }
-      if (local.duplicate) {
-        return res.status(409).json({ error: 'trip_id already exists' });
-      }
-
-      const results = await fanOut('insert', row);
-      const failure = replicationFailure(results);
-      if (failure) return res.status(502).json(failure);
-
-      res.status(201).json({ message: 'Trip inserted', replicatedTo: results.map((result) => result.id) });
-    } catch (err) {
-      respondWithError(res, err);
-    }
-  },
-
-  updateRecord: async (req, res) => {
-    try {
-      const replica = isReplicaRequest(req);
-      const body = normalizeBody(req.body);
-      const tripId = parseTripId(body.trip_id);
-      if (tripId === null) {
-        return res.status(400).json({ error: 'trip_id is required and must be an integer' });
-      }
-
-      const fields = pickFields(body, TRIP_COLUMNS);
-      if (Object.keys(fields).length === 0) {
-        return res.status(400).json({ error: 'No fields to update' });
-      }
-      const errors = validateFields(fields, false);
-      if (errors.length) return res.status(400).json({ error: errors.join('; ') });
-
-      if (replica && body.full === true) {
-        const row = pickFields(body, ['trip_id', ...TRIP_COLUMNS]);
-        const rowErrors = validateFields(row, true);
-        if (rowErrors.length) return res.status(400).json({ error: rowErrors.join('; ') });
-        const applied = await applyInsert(row, true);
-        return applied.applied
-          ? res.json({ message: 'replicated' })
-          : res.status(500).json({ error: 'Replication failed' });
-      }
-
-      const localMatched = await applyUpdate(tripId, fields);
-      if (replica) {
-        return localMatched
-          ? res.json({ message: 'replicated' })
-          : res.status(404).json({ error: 'Trip not found' });
-      }
-
-      const sourceRow = localMatched ? await findRecord(tripId) : null;
-      const payload = sourceRow ? { ...sourceRow, full: true } : { trip_id: tripId, ...fields };
-      const results = await fanOut('update', payload);
-      const failure = replicationFailure(results);
-      if (failure) return res.status(502).json(failure);
-
-      const matched = localMatched || results.some((result) => result.status === 200);
-      if (!matched) return res.status(404).json({ error: 'Trip not found' });
-
-      res.json({ message: 'Trip updated', replicatedTo: results.map((result) => result.id) });
-    } catch (err) {
-      respondWithError(res, err);
-    }
-  },
-
-  deleteRecord: async (req, res) => {
-    try {
-      const replica = isReplicaRequest(req);
-      const tripId = parseTripId(normalizeBody(req.body).trip_id);
-      if (tripId === null) {
-        return res.status(400).json({ error: 'trip_id is required and must be an integer' });
-      }
-
-      const localDeleted = await applyDelete(tripId);
-      if (replica) {
-        return localDeleted
-          ? res.json({ message: 'replicated' })
-          : res.status(404).json({ error: 'Trip not found' });
-      }
-
-      const results = await fanOut('delete', { trip_id: tripId });
-      const failure = replicationFailure(results);
-      if (failure) return res.status(502).json(failure);
-
-      const deleted = localDeleted || results.some((result) => result.status === 200);
-      if (!deleted) return res.status(404).json({ error: 'Trip not found' });
-
-      res.json({ message: 'Trip deleted', replicatedTo: results.map((result) => result.id) });
-    } catch (err) {
-      respondWithError(res, err);
-    }
-  },
-
-  readRecord: async (req, res) => {
-    try {
-      const tripId = parseTripId(req.query.trip_id ?? req.params.trip_id);
-      if (tripId === null) {
-        return res.status(400).json({ error: 'trip_id is required and must be an integer' });
-      }
-
-      const row = await findRecord(tripId);
-      if (!row) return res.status(404).json({ error: 'Trip not found' });
-
-      res.json(row);
-    } catch (err) {
-      respondWithError(res, err);
-    }
-  },
+module.exports = {
+  router,
+  wrap,
+  HttpError,
+  submit,
+  insertRecord,
+  updateRecord,
+  deleteRecord,
+  readRecord,
 };
-
-module.exports = replicationController;

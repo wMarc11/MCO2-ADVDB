@@ -5,7 +5,10 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "load-data": "node scripts/load-data.js"
+    "load-data": "node scripts/load-data.js",
+    "test:logic": "node scripts/test-logic.js",
+    "test:cluster": "node scripts/test-cluster.js",
+    "test": "npm run test:logic && npm run test:cluster"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

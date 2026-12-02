@@ -2,7 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const cfg = require('../src/config');
-const { query } = require('../src/db');
+const { withTransaction } = require('../src/db');
 
 // Read flags like --node=artemis or --reset (just gets command line arguments)
 const arg = (name, fallback) => {
@@ -55,28 +55,33 @@ async function main() {
     return;
   }
 
-  // Clear existing records if --reset is specified
-  if (reset) {
-    await query('DELETE FROM trips');
-    console.log(`[${node}] cleared trips table`);
-  }
-
-  // Insert records in batches
   const sql = 'INSERT INTO trips (trip_id, vendor_name, tpep_pickup_datetime, tpep_dropoff_datetime, trip_distance, total_amount) VALUES ?';
-
   const batchSize = 500;
 
-  for (let i = 0; i < rows.length; i += batchSize) {
-    await query(sql, [rows.slice(i, i + batchSize)]);
-  }
+  // Reset and load in one transaction so a failed reload cannot leave the node
+  // with half of the old data and half of the new data.
+  const result = await withTransaction(async (conn) => {
+    if (reset) {
+      await conn.query('DELETE FROM outbox');
+      await conn.query('DELETE FROM replication_log');
+      await conn.query('DELETE FROM node_state');
+      await conn.query('DELETE FROM trips');
+      console.log(`[${node}] cleared trips, outbox, replication_log, and node_state`);
+    }
+
+    for (let i = 0; i < rows.length; i += batchSize) {
+      await conn.query(sql, [rows.slice(i, i + batchSize)]);
+    }
+
+    const [counted] = await conn.query(
+      `SELECT COUNT(*) AS n, COALESCE(SUM(total_amount),0) AS total
+       FROM trips`
+    );
+    return counted[0];
+  });
 
   // Display the final database record count and total amount
-  const [r] = await query(
-    `SELECT COUNT(*) AS n, COALESCE(SUM(total_amount),0) AS total 
-     FROM trips`
-  );
-  
-  console.log(`[${node}] loaded ${rows.length} rows | table now has ${r.n}, total=${r.total}`);
+  console.log(`[${node}] loaded ${rows.length} rows | table now has ${result.n}, total=${result.total}`);
   console.log(`[${node}] source: ${file}`);
 }
 

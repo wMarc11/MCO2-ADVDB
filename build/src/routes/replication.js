@@ -1,11 +1,10 @@
 const express = require('express');
 const router = express.Router();
-const replicationController = require('../controllers/replication_controller.js');
+const controller = require('../controllers/replication_controller');
 
-router.post('/insert', replicationController.insertRecord);
-router.post('/update', replicationController.updateRecord);
-router.post('/delete', replicationController.deleteRecord);
-router.get('/read',    replicationController.readRecord);
+router.post(['/insert', '/records/insert'], controller.wrap(controller.insertRecord));
+router.post(['/update', '/records/update'], controller.wrap(controller.updateRecord));
+router.post(['/delete', '/records/delete'], controller.wrap(controller.deleteRecord));
+router.get(['/read', '/records/read'], controller.wrap(controller.readRecord));
 
 module.exports = router;
-

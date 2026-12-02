@@ -24,18 +24,29 @@ const LABELS = {
   athena: 'odd trip_id',
 };
 
-// Determine which shard owns a trip_id
+// Determine which shard owns a trip_id. Use the absolute value so ownerOf and
+// ownsRow always agree, including for malformed negative input.
 function ownerOf(tripId) {
-  return Number(tripId) % 2 === 0 ? 'artemis' : 'athena';
+  const id = Number(tripId);
+  if (!Number.isSafeInteger(id)) throw new Error(`Invalid trip_id: ${tripId}`);
+  return Math.abs(id) % 2 === 0 ? 'artemis' : 'athena';
 }
 
 // Check if a node owns a particular record
 function ownsRow(node, tripId) {
+  const id = Number(tripId);
+  if (!Number.isSafeInteger(id)) return false;
   if (node === 'hera') return true;
 
-  const odd = Math.abs(Number(tripId)) % 2 === 1;
+  const odd = Math.abs(id) % 2 === 1;
   return node === 'artemis' ? !odd : odd;
 }
+
+const ID_ALLOCATION = {
+  hera: { start: 10000000, step: 1 },
+  artemis: { start: 2000000, step: 2 },
+  athena: { start: 3000001, step: 2 },
+};
 
 // Export node configuration and helper functions
 module.exports = {
@@ -51,6 +62,11 @@ module.exports = {
     artemis: process.env.URL_ARTEMIS,
     athena: process.env.URL_ATHENA,
   },
+
+  internalToken: process.env.INTERNAL_TOKEN || 'dev-token',
+  workerIntervalMs: Number(process.env.WORKER_INTERVAL_MS || 3000),
+  requestTimeoutMs: Number(process.env.REQUEST_TIMEOUT_MS || 3000),
+  idAllocation: ID_ALLOCATION[nodeId],
 
   // Database connection settings
   db: {

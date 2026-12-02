@@ -12,6 +12,9 @@ const pool = mysql.createPool({
   waitForConnections: true,
   connectionLimit: 10,
   queueLimit: 0,
+  // Keep DATETIME values as strings so replicas do not shift them through
+  // Node's local timezone when a full row is placed in the outbox.
+  dateStrings: true,
 });
 
 // A tiny helper to run SQL and give back just the rows
@@ -20,19 +23,40 @@ async function query(sql, params = []) {
   return rows;
 }
 
-async function createTransaction(work) {
+// Only these values may be interpolated into SET TRANSACTION. The isolation
+// level comes from an HTTP body, so it must never be concatenated unchecked.
+const ISOLATION_LEVELS = new Set([
+  'READ UNCOMMITTED',
+  'READ COMMITTED',
+  'REPEATABLE READ',
+  'SERIALIZABLE',
+]);
+
+function isolationLevel(value) {
+  const level = String(value || 'REPEATABLE READ').trim().toUpperCase();
+  if (!ISOLATION_LEVELS.has(level)) {
+    const err = new Error('Invalid isolation level');
+    err.status = 400;
+    throw err;
+  }
+  return level;
+}
+
+async function withTransaction(fn, { isolation = 'REPEATABLE READ' } = {}) {
+  const level = isolationLevel(isolation);
   const conn = await pool.getConnection();
   try {
+    await conn.query(`SET TRANSACTION ISOLATION LEVEL ${level}`);
     await conn.beginTransaction();
-    const result = await work(conn);
+    const result = await fn(conn);
     await conn.commit();
     return result;
   } catch (err) {
-    await conn.rollback();
+    try { await conn.rollback(); } catch (_) {}
     throw err;
   } finally {
     conn.release();
   }
-};
+}
 
-module.exports = { createTransaction, pool, query };
+module.exports = { pool, query, withTransaction };
