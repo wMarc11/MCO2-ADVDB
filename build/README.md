@@ -4,15 +4,27 @@
 |---|---|
 | `src/config.js` | Environment variables, node identity, peer URLs, ID allocation ranges, and the `ownsRow()` / `ownerOf()` fragmentation rules. |
 | `src/db.js` | MySQL connection pool, query helper, and the transaction helper with a whitelisted isolation level. |
-| `src/server.js` | Express server, health/list/verify routes, and startup of the outbox delivery worker. |
+| `src/server.js` | Express server, health/verify routes, router mounts, and startup of the outbox delivery worker. |
 | `src/controllers/replication_controller.js` | Public trip write/read handlers, forwarding, internal listener routes, and operational endpoints. |
 | `src/controllers/replication_helpers.js` | Atomic local write + outbox, receiver apply + receipt, ownership checks, and the retry worker. |
-| `src/controllers/transport.js` | HTTP transport for notes and forwarded writes between nodes. |
+| `src/controllers/transport.js` | HTTP transport for notes, forwarded writes, and cross-node reads. |
+| `src/controllers/catalog_controller.js` | Cluster-wide record listing/search, local stats, cluster summary, flags, outbox, and flush proxies. |
+| `src/controllers/reports_controller.js` | Five text-based reports and JSON tables. |
+| `src/controllers/demo_controller.js` | Concurrency-lab routes, run lock, timeout, flag cleanup, and contract validation. |
+| `src/demo/contract.js` | Frozen result/catalog schema shared by the lab UI and scenario implementations. |
+| `src/demo/helpers.js` | Scenario utilities: HTTP calls, snapshots, convergence waits, gates, and consistency checks. |
+| `src/demo/cases.js` | Concurrency scenario catalog and implementations (team-owned). |
 | `src/routes/replication.js` | Backwards-compatible `/replicate/*` aliases for the same handlers. |
-| `src/public/index.html` | Simple webpage that connects to the API and displays its data. |
+| `src/public/index.html` | Four-tab web UI: Records, Reports, Cluster, and Concurrency Lab. |
+| `src/public/app.js` | Plain browser JavaScript; talks only to its own origin. |
+| `src/public/styles.css` | Styling for the web UI. |
 | `scripts/load-data.js` | Reads the SQL dataset and loads only the records assigned to the current node. |
+| `scripts/test-demo.js` | End-to-end concurrency-lab test against three in-memory HTTP nodes. |
+| `scripts/validate-demo-result.js` | Validates a saved lab result against the frozen contract. |
 | `sql/common.sql` | `trips`, `outbox`, `replication_log`, and `node_state` schemas. |
 | `.env.example` | Template for the environment variables. Copy this file as `.env` and fill in your own database credentials. |
+| `LOCAL_SETUP.md` | Step-by-step setup for running all three nodes on one computer. |
+| `sql/local-databases.sql` | Local-only helper that creates the two shard databases on one MySQL server. |
 
 ## Data Fragmentation
 
@@ -63,12 +75,35 @@ The receiver uses `last_modified` plus `last_origin` as a deterministic last-wri
 | Insert | `POST /api/trips` | Insert locally (or forward to the owner) and queue a note. |
 | Update | `PUT /api/trips/:id` | Update locally (or forward to the owner) and queue a note. |
 | Delete | `DELETE /api/trips/:id` | Soft-delete locally (or forward to the owner) and queue a note. |
-| Read | `GET /api/trips/:id` | Read the local copy; if this node does not own the row, ask the owning shard and fall back to hera if it is unavailable or has not received the row yet. |
+| Read | `GET /api/trips/:id` | Read the local copy; if this node does not own the row, ask the owner and fall back to hera if necessary. A local tombstone always returns `404`. |
 | Outbox | `GET /api/outbox?status=PENDING\|APPLIED\|ALL` | Inspect this node's notes. |
 | Flush | `POST /api/replication/flush` | Run the delivery worker once immediately. |
 | Node state | `GET/POST /api/node-state` | Read or set `block_inbound` / `block_outbound` for failure tests. |
 
 The original `/replicate/*` and `/replicate/records/*` paths are kept as aliases. Internal routes (`/internal/replicate` and `/internal/write`) require the shared `INTERNAL_TOKEN` in `x-internal-token`.
+
+### Web application endpoints
+
+These are used by the four-tab UI. The browser only calls its own node; the server does any cross-node fan-out.
+
+| Area | Endpoint | Behavior |
+|---|---|---|
+| Records | `GET /api/trips?q=&vendor=&min_amount=&max_amount=&from=&to=&include_deleted=&limit=&offset=` | Cluster-wide search. `hera` answers locally; a shard forwards to `hera` and falls back to the disjoint union of the two shards. |
+| Diagnostics | `GET /api/local/trips` | This node's own rows, with the same filters. |
+| Diagnostics | `GET /api/local/stats` | This node's live/deleted/even/odd counts and live total. |
+| Diagnostics | `GET /api/verify` | This node's live row count and total amount. |
+| Reports | `GET /api/reports` | Report catalog (id, title, description, columns). |
+| Reports | `GET /api/reports/:id` | JSON table for the selected report. |
+| Cluster | `GET /api/cluster/summary` | Per-node stats plus fragment/consistency checks and a verdict. |
+| Cluster | `GET/POST /api/cluster/flags` | Read or set block flags on any node through the current node. |
+| Cluster | `GET /api/cluster/outbox?status=&limit=` | Outbox rows and pending counts from all three nodes. |
+| Cluster | `POST /api/cluster/flush` | Force one delivery pass on all three nodes. |
+| Lab | `GET /api/demo/cases` | Scenario catalog; the UI is driven entirely by this response. |
+| Lab | `POST /api/demo/run` | Run `{case, variant, id}`; results follow `src/demo/contract.js`. |
+| Lab | `GET /api/demo/last`, `GET /api/demo/history` | Most recent run and recent run summaries. |
+| Lab | `GET /api/demo/local-row/:id` | Local row including tombstones, used by scenario snapshots. |
+
+The five reports are `vendor-summary`, `daily-activity`, `distance-bands`, `deleted-records`, and `consistency-audit`. Reports are computed on `hera` because it holds the complete replica; a shard forwards the request.
 
 ## Failure Testing
 
@@ -78,7 +113,29 @@ The original `/replicate/*` and `/replicate/records/*` paths are kept as aliases
 - Because the receiver records a receipt in the same transaction as the data change, retries are harmless.
 - Because the sender updates `trips` and inserts the outbox note in one transaction, there is no "data changed but note missing" state.
 
+## Concurrency Lab
+
+The fourth tab runs the three required concurrency cases through the real HTTP API:
+
+| Case | Variants | What it shows |
+|---|---|---|
+| 1 | `default` | Concurrent reads of the same item return the same value. |
+| 2 | `write-update`, `write-delete`, `reverse-update` | One writer and concurrent readers; the writer reads its own write while readers can observe replication lag. |
+| 3 | `update-update`, `update-delete`, `delete-delete` | Two writers on the same item diverge without a cross-node lock, then converge through last-writer-wins. |
+
+The lab only uses trip IDs `9200`–`9299`, so seed rows and other test rows are never touched. Case 2 and case 3 use `block_outbound` to hold replication while the experiment runs, then unblock and wait for convergence. The scenario records before/during/after snapshots, transaction timings, outbox evidence, checks, and a final `CONSISTENT` / `INCONSISTENT` / `UNKNOWN` verdict.
+
+`src/demo/cases.js` is the only file the concurrency owner needs to edit. The UI reads `GET /api/demo/cases`, and every result is validated against `src/demo/contract.js` before it is returned. A saved result can be checked with:
+
+```powershell
+node scripts/validate-demo-result.js path/to/result.json
+```
+
 ## Running Locally
+
+To run all three nodes on one computer (one MySQL server with three databases, and
+the app on ports `3000`, `3001`, and `3002`), follow
+[LOCAL_SETUP.md](LOCAL_SETUP.md). The steps below are the single-node version.
 
 First, install the required packages and create your own `.env` file:
 
@@ -101,12 +158,13 @@ The `/api/health` endpoint can be accessed even without a MySQL connection. Howe
 
 ## Automated Testing
 
-Two test suites run without a MySQL server:
+Three test suites run without a MySQL server:
 
 ```powershell
-npm test                 # both suites
+npm test                 # all three suites
 npm run test:logic       # core algorithm, 23 assertions
 npm run test:cluster     # three real HTTP nodes with in-memory databases
+npm run test:demo        # all seven concurrency-lab variants on three nodes
 ```
 
 `test:cluster` starts `hera`, `artemis`, and `athena` on ports 3100-3102, gives each process its own in-memory store through `scripts/memory-db-hook.js`, seeds rows, and exercises:
@@ -123,6 +181,8 @@ npm run test:cluster     # three real HTTP nodes with in-memory databases
 It uses the real Express routes, outbox worker, HTTP transport, transactions, and ownership checks; only the MySQL driver is replaced. It does **not** validate the SQL DDL or MySQL-specific behavior, so still run the loader against a real MySQL instance before deployment.
 
 Use `npm run test:cluster -- --runs=3` to repeat the suite, or set `TEST_BASE_PORT` to avoid port conflicts.
+
+`test:demo` starts another three-node cluster on ports 3400-3402 and runs every concurrency-lab variant through `POST /api/demo/run`. It asserts the result against the frozen contract, verifies that all scenario checks pass, and checks that update-vs-update keeps one absolute value instead of composing the two deltas. Set `TEST_DEMO_PORT` to avoid port conflicts.
 
 ## Checking the Data Distribution
 

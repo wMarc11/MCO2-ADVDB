@@ -79,17 +79,22 @@ async function deleteRecord(req, res) {
 
 async function readRecord(req, res) {
   const id = repl.parseTripId(idFromRequest(req));
+  const localOwner = cfg.ownsRow(cfg.nodeId, id);
 
-  if (cfg.ownsRow(cfg.nodeId, id)) {
-    const [row] = await db.query(
-      'SELECT * FROM trips WHERE trip_id = ? AND is_deleted = 0',
-      [id]
-    );
-    if (!row) throw new HttpError(404, `Trip ${id} not found`);
-    return res.json({ node: cfg.nodeId, served_by: cfg.nodeId, row });
+  // Fast path: this node holds the record. A local tombstone is authoritative:
+  // never fall through and resurrect a stale live copy from another node.
+  if (localOwner) {
+    const [row] = await db.query('SELECT * FROM trips WHERE trip_id = ?', [id]);
+    if (row) {
+      if (Number(row.is_deleted) !== 0) throw new HttpError(404, `Trip ${id} not found`);
+      return res.json({ node: cfg.nodeId, served_by: cfg.nodeId, row });
+    }
+    // The owner can be missing a row that was just written elsewhere and has
+    // not replicated yet. Fall through and ask hera before answering 404.
   }
 
   const candidates = [cfg.ownerOf(id), 'hera'].filter((node) => node !== cfg.nodeId);
+  let sawNotFound = false;
   let lastError = null;
 
   for (const node of candidates) {
@@ -101,11 +106,16 @@ async function readRecord(req, res) {
         served_by: data.served_by || node,
       });
     } catch (err) {
-      if (!err.unreachable && err.status !== 503 && err.status !== 404) throw err;
+      if (err.status === 404) {
+        sawNotFound = true;
+        continue;
+      }
+      if (!err.unreachable && err.status !== 503) throw err;
       lastError = err;
     }
   }
 
+  if (localOwner || sawNotFound) throw new HttpError(404, `Trip ${id} not found`);
   throw new HttpError(
     503,
     `No node holding trip ${id} is reachable (${lastError?.message || 'no route'})`

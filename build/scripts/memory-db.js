@@ -44,6 +44,10 @@ function runQuery(sql, params = []) {
   const s = String(sql).replace(/\s+/g, ' ').trim();
 
   // ---- trips ----
+  if (s === 'SELECT * FROM trips WHERE trip_id = ?') {
+    const row = state.trips.get(Number(params[0]));
+    return [row ? [cloneRow(row)] : []];
+  }
   if (s === 'SELECT * FROM trips WHERE trip_id = ? FOR UPDATE') {
     const row = state.trips.get(Number(params[0]));
     return [row ? [cloneRow(row)] : []];

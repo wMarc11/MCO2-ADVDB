@@ -30,18 +30,23 @@ async function parseResponse(node, res) {
   return { status: res.status, data };
 }
 
-async function post(node, path, body) {
+async function request(node, method, path, body) {
+  const upper = String(method || 'GET').toUpperCase();
+  const headers = { 'x-internal-token': cfg.internalToken };
+  const init = {
+    method: upper,
+    headers,
+    signal: AbortSignal.timeout(cfg.requestTimeoutMs),
+  };
+
+  if (body !== undefined && upper !== 'GET' && upper !== 'HEAD') {
+    headers['content-type'] = 'application/json';
+    init.body = JSON.stringify(body);
+  }
+
   let res;
   try {
-    res = await fetch(`${baseUrl(node)}${path}`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-internal-token': cfg.internalToken,
-      },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(cfg.requestTimeoutMs),
-    });
+    res = await fetch(`${baseUrl(node)}${path}`, init);
   } catch (err) {
     if (err.unreachable) throw err;
     throw networkError(node, err);
@@ -50,19 +55,7 @@ async function post(node, path, body) {
   return parseResponse(node, res);
 }
 
-async function get(node, path) {
-  let res;
-  try {
-    res = await fetch(`${baseUrl(node)}${path}`, {
-      headers: { 'x-internal-token': cfg.internalToken },
-      signal: AbortSignal.timeout(cfg.requestTimeoutMs),
-    });
-  } catch (err) {
-    if (err.unreachable) throw err;
-    throw networkError(node, err);
-  }
+const post = (node, path, body) => request(node, 'POST', path, body);
+const get = (node, path) => request(node, 'GET', path);
 
-  return parseResponse(node, res);
-}
-
-module.exports = { post, get };
+module.exports = { request, post, get };
