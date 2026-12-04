@@ -1,7 +1,6 @@
 // HTTP surface for the concurrency lab. Scenario logic lives in ../demo/cases.js;
 // this file owns routing, guards, timeouts, flag cleanup and contract checks.
 const express = require('express');
-const { performance } = require('perf_hooks');
 const cfg = require('../config');
 const helpers = require('../demo/helpers');
 const contract = require('../demo/contract');
@@ -18,6 +17,23 @@ try {
 
 const router = express.Router();
 const RUN_TIMEOUT_MS = 30000;
+
+// The four levels required by the experiment matrix. The lab passes the chosen
+// level to every read/write it issues so the run is actually executed under it.
+const ISOLATION_LEVELS = new Set([
+  'READ UNCOMMITTED',
+  'READ COMMITTED',
+  'REPEATABLE READ',
+  'SERIALIZABLE',
+]);
+
+function parseIsolation(value) {
+  const level = String(value || 'REPEATABLE READ').trim().toUpperCase();
+  if (!ISOLATION_LEVELS.has(level)) {
+    throw httpError(400, `isolation must be one of: ${[...ISOLATION_LEVELS].join(', ')}`);
+  }
+  return level;
+}
 
 let running = false;
 let lastResult = null;
@@ -62,6 +78,8 @@ router.post('/run', wrap(async (req, res) => {
     throw httpError(400, `variant must be one of: ${entry.variants.map((item) => item.id).join(', ')}`);
   }
 
+  const isolation = parseIsolation(req.body?.isolation);
+
   const rawId = req.body?.id;
   const id = rawId === undefined || rawId === null || String(rawId).trim() === ''
     ? Number(entry.default_id)
@@ -74,8 +92,16 @@ router.post('/run', wrap(async (req, res) => {
   let finalResult = null;
 
   try {
-    const wallStart = performance.now();
-    const ctx = { ...helpers.context(), caseNo, variant, id, node: cfg.nodeId, clock: helpers.makeClock() };
+    const wallStart = Date.now();
+    const ctx = {
+      ...helpers.context(),
+      caseNo,
+      variant,
+      id,
+      isolation,
+      node: cfg.nodeId,
+      clock: helpers.makeClock(),
+    };
 
     await helpers.resetFlags();
 
@@ -99,11 +125,12 @@ router.post('/run', wrap(async (req, res) => {
     result.run_id = result.run_id || `c${caseNo}-${Date.now()}`;
     result.case = caseNo;
     result.variant = variant;
+    result.isolation = isolation;
     result.item = id;
     result.node = cfg.nodeId;
     result.started_at = result.started_at || new Date(wallStart).toISOString();
     result.finished_at = new Date().toISOString();
-    result.duration_ms = result.duration_ms ?? Math.round(performance.now() - wallStart);
+    result.duration_ms = result.duration_ms ?? (Date.now() - wallStart);
 
     const resultCheck = contract.validateResult(result);
     if (!resultCheck.ok) {

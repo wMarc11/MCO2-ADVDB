@@ -9,8 +9,9 @@
     "test:logic": "node scripts/test-logic.js",
     "test:cluster": "node scripts/test-cluster.js",
     "test:demo": "node scripts/test-demo.js",
+    "test:recovery": "node scripts/test-recovery.js",
     "smoke": "node scripts/smoke-api.js",
-    "test": "npm run test:logic && npm run test:cluster && npm run test:demo"
+    "test": "npm run test:logic && npm run test:cluster && npm run test:demo && npm run test:recovery"
   },
   "dependencies": {
     "dotenv": "^16.4.5",

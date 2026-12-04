@@ -167,6 +167,29 @@ const fields = {
   assert(updated.row.vendor_name === 'Mock Vendor', 'update preserves omitted fields');
   await expectHttpError(repl.writeLocal('update', 10000000, {}), 400, 'empty update is rejected');
 
+  // Optimistic concurrency control: a stale expected version is rejected and
+  // does not change the row, while the matching version is accepted.
+  const baseVersion = Number(trips.get(10000000).last_modified);
+  const occUpdate = await repl.writeLocal(
+    'update',
+    10000000,
+    { total_amount: 30 },
+    { expectedLastModified: baseVersion }
+  );
+  assert(occUpdate.row.total_amount === 30, 'matching expected version is accepted');
+  assert(occUpdate.row.last_modified > baseVersion, 'accepted write advances the version');
+  await expectHttpError(
+    repl.writeLocal('update', 10000000, { total_amount: 40 }, { expectedLastModified: baseVersion }),
+    409,
+    'stale expected version is rejected'
+  );
+  assert(Number(trips.get(10000000).total_amount) === 30, 'rejected write did not change the row');
+  await expectHttpError(
+    repl.writeLocal('delete', 10000000, {}, { expectedLastModified: baseVersion }),
+    409,
+    'stale versioned delete is rejected'
+  );
+
   // Delete writes a full tombstone and queues a note.
   const beforeDelete = { ...trips.get(10000000) };
   const deleted = await repl.writeLocal('delete', 10000000, {});

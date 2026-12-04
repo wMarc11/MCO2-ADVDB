@@ -8,6 +8,7 @@ const replicationController = require('./controllers/replication_controller');
 const catalogController = require('./controllers/catalog_controller');
 const reportsController = require('./controllers/reports_controller');
 const demoController = require('./controllers/demo_controller');
+const recoveryController = require('./controllers/recovery_controller');
 const repl = require('./controllers/replication_helpers');
 
 const app = express();
@@ -18,6 +19,7 @@ app.use(replicationController.router);
 app.use(catalogController.router);
 app.use(reportsController.router);
 app.use('/api/demo', demoController);
+app.use('/api/recovery', recoveryController);
 app.use('/replicate', replicationRoutes);
 
 function wrap(fn) {
@@ -49,7 +51,13 @@ app.get('/api/verify', wrap(async (req, res) => {
 // Catch errors and return JSON instead of crashing
 app.use((err, req, res, next) => {
   console.error(`[${cfg.nodeId}]`, err.message);
-  res.status(err.status || 500).json({ error: err.message, node: cfg.nodeId });
+  const body = { error: err.message, node: cfg.nodeId };
+  // Include OCC version details so a client can refresh and retry.
+  if (err.expected_last_modified !== undefined) {
+    body.expected_last_modified = err.expected_last_modified;
+    body.current_last_modified = err.current_last_modified;
+  }
+  res.status(err.status || 500).json(body);
 });
 
 app.listen(cfg.port, () => {

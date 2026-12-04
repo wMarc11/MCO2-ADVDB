@@ -68,13 +68,42 @@ If a write arrives at the wrong shard, it is forwarded to the owner. If the owne
 
 The receiver uses `last_modified` plus `last_origin` as a deterministic last-writer-wins guard, so a delayed or duplicated note cannot overwrite a newer value.
 
+### Lost-update prevention (optimistic concurrency control)
+
+Blind writes keep the availability-first behavior above. In addition, a client can
+make a write version-checked by sending the `last_modified` value it read:
+
+```json
+PUT /api/trips/9202
+{ "total_amount": 120, "expected_last_modified": 1764835200000 }
+```
+
+- Version-checked writes are routed to the row's **single write authority** (the
+  parity shard), not accepted by whichever node received the request.
+- The authority locks the row with `SELECT ... FOR UPDATE`, then compares
+  `expected_last_modified` with the locked row.
+- If they differ, it returns `409 Conflict` with the current version and does
+  **not** change the row. If they match, the write commits and advances the
+  version. Two concurrent writers that read the same version therefore produce
+  one success and one `409`, instead of both reporting success and one being
+  silently discarded.
+- Version-checked writes have no local fallback: if the authority is
+  unreachable, the client gets an error and can retry. Accepting the write
+  locally would bypass the single-authority version check.
+- Deletes accept the version as a query parameter:
+  `DELETE /api/trips/9202?expected_last_modified=1764835200000`.
+
+Blind writes still converge through LWW; the version check is what prevents a
+classic lost update for read-modify-write clients. The Records UI sends the
+version it loaded and reloads on `409`.
+
 ### Endpoints
 
 | Operation | Endpoint | Behavior |
 |---|---|---|
 | Insert | `POST /api/trips` | Insert locally (or forward to the owner) and queue a note. |
-| Update | `PUT /api/trips/:id` | Update locally (or forward to the owner) and queue a note. |
-| Delete | `DELETE /api/trips/:id` | Soft-delete locally (or forward to the owner) and queue a note. |
+| Update | `PUT /api/trips/:id` | Update locally (or forward to the owner) and queue a note. With `expected_last_modified`, a stale write is rejected with `409`. |
+| Delete | `DELETE /api/trips/:id` | Soft-delete locally (or forward to the owner) and queue a note. With `?expected_last_modified=`, a stale delete is rejected with `409`. |
 | Read | `GET /api/trips/:id` | Read the local copy; if this node does not own the row, ask the owner and fall back to hera if necessary. A local tombstone always returns `404`. |
 | Outbox | `GET /api/outbox?status=PENDING\|APPLIED\|ALL` | Inspect this node's notes. |
 | Flush | `POST /api/replication/flush` | Run the delivery worker once immediately. |
@@ -84,7 +113,7 @@ The original `/replicate/*` and `/replicate/records/*` paths are kept as aliases
 
 ### Web application endpoints
 
-These are used by the four-tab UI. The browser only calls its own node; the server does any cross-node fan-out.
+These are used by the five-tab UI. The browser only calls its own node; the server does any cross-node fan-out.
 
 | Area | Endpoint | Behavior |
 |---|---|---|
@@ -102,6 +131,9 @@ These are used by the four-tab UI. The browser only calls its own node; the serv
 | Lab | `POST /api/demo/run` | Run `{case, variant, id}`; results follow `src/demo/contract.js`. |
 | Lab | `GET /api/demo/last`, `GET /api/demo/history` | Most recent run and recent run summaries. |
 | Lab | `GET /api/demo/local-row/:id` | Local row including tombstones, used by scenario snapshots. |
+| Recovery | `GET /api/recovery/cases` | Recovery case catalog. |
+| Recovery | `POST /api/recovery/run` | Run `{case, variant, id}` for cases 1-4. |
+| Recovery | `GET /api/recovery/last`, `GET /api/recovery/history` | Most recent recovery run and history. |
 
 The five reports are `vendor-summary`, `daily-activity`, `distance-bands`, `deleted-records`, and `consistency-audit`. Reports are computed on `hera` because it holds the complete replica; a shard forwards the request.
 
@@ -121,14 +153,31 @@ The fourth tab runs the three required concurrency cases through the real HTTP A
 |---|---|---|
 | 1 | `default` | Concurrent reads of the same item return the same value. |
 | 2 | `write-update`, `write-delete`, `reverse-update` | One writer and concurrent readers; the writer reads its own write while readers can observe replication lag. |
-| 3 | `update-update`, `update-delete`, `delete-delete` | Two writers on the same item diverge without a cross-node lock, then converge through last-writer-wins. |
+| 3 | `update-update`, `update-delete`, `delete-delete` | Two writers read the same version and submit version-checked writes; the authority accepts one and rejects the other with `409`, then both replicas converge on the accepted version. |
 
-The lab only uses trip IDs `9200`–`9299`, so seed rows and other test rows are never touched. Case 2 and case 3 use `block_outbound` to hold replication while the experiment runs, then unblock and wait for convergence. The scenario records before/during/after snapshots, transaction timings, outbox evidence, checks, and a final `CONSISTENT` / `INCONSISTENT` / `UNKNOWN` verdict.
+The lab only uses trip IDs `9200`–`9299`, so seed rows and other test rows are never touched. Case 2 and case 3 use `block_outbound` to hold replication while the experiment runs, then unblock and wait for convergence. Case 3 sends the same `expected_last_modified` from both writers and asserts exactly one `200` and one `409`. The scenario records before/during/after snapshots, transaction timings, outbox evidence, checks, and a final `CONSISTENT` / `INCONSISTENT` / `UNKNOWN` verdict.
 
 `src/demo/cases.js` is the only file the concurrency owner needs to edit. The UI reads `GET /api/demo/cases`, and every result is validated against `src/demo/contract.js` before it is returned. A saved result can be checked with:
 
 ```powershell
 node scripts/validate-demo-result.js path/to/result.json
+```
+
+## Recovery Lab
+
+The fifth tab simulates the 4 required global failure/recovery cases through the real HTTP API and failure flags:
+
+| Case | Scenario | What it shows |
+|---|---|---|
+| 1 | Shard → Central replication fails | A shard write commits locally, but `hera.block_inbound` causes replication to central to fail; note stays `PENDING`. |
+| 2 | Central recovers missed writes | After unblock, central drains missed notes and converges to the latest shard writes. |
+| 3 | Central → Shard replication fails | A central write commits locally, but target shard `block_inbound` causes replication to fail; note stays `PENDING`. |
+| 4 | Shard recovers missed writes | After unblock, the shard drains missed central notes and converges. |
+
+Each run captures before/during/after snapshots, transaction evidence, outbox state, checks, and a `CONSISTENT` / `INCONSISTENT` / `UNKNOWN` verdict. Scenarios live in `src/demo/recovery_cases.js`; the endpoint is `POST /api/recovery/run`.
+
+```powershell
+npm run test:recovery
 ```
 
 ## Running Locally
@@ -158,13 +207,14 @@ The `/api/health` endpoint can be accessed even without a MySQL connection. Howe
 
 ## Automated Testing
 
-Three test suites run without a MySQL server:
+Four test suites run without a MySQL server:
 
 ```powershell
-npm test                 # all three suites
-npm run test:logic       # core algorithm, 23 assertions
+npm test                 # all four suites
+npm run test:logic       # core algorithm, 28 assertions
 npm run test:cluster     # three real HTTP nodes with in-memory databases
 npm run test:demo        # all seven concurrency-lab variants on three nodes
+npm run test:recovery    # four global failure/recovery scenarios on three nodes
 ```
 
 `test:cluster` starts `hera`, `artemis`, and `athena` on ports 3100-3102, gives each process its own in-memory store through `scripts/memory-db-hook.js`, seeds rows, and exercises:
@@ -176,13 +226,16 @@ npm run test:demo        # all seven concurrency-lab variants on three nodes
 - queuing and recovery when the central node or a shard is unavailable
 - read fallback to `hera`
 - update/delete ordering
-- concurrent writes converging through last-writer-wins
+- blind concurrent writes converging through last-writer-wins
+- version-checked concurrent writes producing one `200` and one `409`
 
 It uses the real Express routes, outbox worker, HTTP transport, transactions, and ownership checks; only the MySQL driver is replaced. It does **not** validate the SQL DDL or MySQL-specific behavior, so still run the loader against a real MySQL instance before deployment.
 
 Use `npm run test:cluster -- --runs=3` to repeat the suite, or set `TEST_BASE_PORT` to avoid port conflicts.
 
 `test:demo` starts another three-node cluster on ports 3400-3402 and runs every concurrency-lab variant through `POST /api/demo/run`. It asserts the result against the frozen contract, verifies that all scenario checks pass, and checks that update-vs-update keeps one absolute value instead of composing the two deltas. Set `TEST_DEMO_PORT` to avoid port conflicts.
+
+`test:recovery` starts a three-node cluster on ports 3500-3502 and runs the four global failure/recovery scenarios through `POST /api/recovery/run`, checking before/during/after snapshots, pending outbox evidence, recovery convergence, and final consistency. Set `TEST_RECOVERY_PORT` to avoid port conflicts.
 
 ## Checking the Data Distribution
 

@@ -216,14 +216,26 @@ async function query(sql, params = []) {
   return rows;
 }
 
-async function withTransaction(fn) {
-  const before = structuredClone(state);
-  try {
-    return await fn(conn);
-  } catch (err) {
-    state = before;
-    throw err;
-  }
+// Serialize transactions per node. Real MySQL gets this from row locks
+// (SELECT ... FOR UPDATE); the in-memory store has no locks, so a simple queue
+// makes OCC tests deterministic instead of letting two writes read the same
+// version and both "succeed".
+let transactionChain = Promise.resolve();
+
+function withTransaction(fn) {
+  const run = transactionChain.then(async () => {
+    const before = structuredClone(state);
+    try {
+      return await fn(conn);
+    } catch (err) {
+      state = before;
+      throw err;
+    }
+  });
+
+  // Keep the queue moving even when this transaction rolls back.
+  transactionChain = run.then(() => undefined, () => undefined);
+  return run;
 }
 
 const pool = {

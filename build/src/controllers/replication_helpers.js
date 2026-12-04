@@ -45,6 +45,18 @@ function parseNoteId(value) {
   return id;
 }
 
+// Optimistic concurrency control (OCC). A caller that read a row can send the
+// last_modified value it saw. The write is accepted only if the row is still at
+// that version, so a concurrent update cannot be silently lost.
+function parseExpectedLastModified(value) {
+  if (value === undefined || value === null || String(value).trim() === '') return undefined;
+  const version = Number(value);
+  if (!Number.isSafeInteger(version) || version < 0) {
+    throw new HttpError(400, 'expected_last_modified must be a non-negative integer');
+  }
+  return version;
+}
+
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
@@ -239,9 +251,16 @@ async function setFlag(name, on) {
 /**
  * The public write path. It owns the local transaction, which includes both the
  * trips change and the outbox note.
+ *
+ * `expectedLastModified` enables OCC: the row is locked with SELECT ... FOR
+ * UPDATE, so two such writes for the same row are serialized by the authority
+ * node and the stale one is rejected with 409 instead of overwriting the other.
  */
-async function writeLocal(op, tripId, input = {}, { isolation } = {}) {
+async function writeLocal(op, tripId, input = {}, { isolation, expectedLastModified } = {}) {
   if (!OPERATIONS.has(op)) throw new HttpError(400, `Unknown operation: ${op}`);
+  const expectedVersion = op === 'insert'
+    ? undefined
+    : parseExpectedLastModified(expectedLastModified);
 
   return db.withTransaction(async (conn) => {
     let id = parseTripId(tripId, { allowNull: op === 'insert' });
@@ -257,8 +276,29 @@ async function writeLocal(op, tripId, input = {}, { isolation } = {}) {
     const existing = await readRowForUpdate(conn, id);
     const live = Boolean(existing) && Number(existing.is_deleted) === 0;
 
-    if (op === 'insert' && live) throw new HttpError(409, `Trip ${id} already exists`);
-    if (op !== 'insert' && !live) throw new HttpError(404, `Trip ${id} not found`);
+    if (op === 'insert') {
+      if (live) throw new HttpError(409, `Trip ${id} already exists`);
+    } else {
+      // Check the version before the liveness check so a delete-vs-delete race
+      // reports a version conflict (409) rather than a misleading 404.
+      if (expectedVersion !== undefined) {
+        if (!existing) throw new HttpError(404, `Trip ${id} not found`);
+        const currentVersion = Number(existing.last_modified);
+        if (currentVersion !== expectedVersion) {
+          throw new HttpError(
+            409,
+            `Version conflict on trip ${id}: expected last_modified ${expectedVersion}, ` +
+              `but the row is at ${currentVersion}`,
+            {
+              expected_last_modified: expectedVersion,
+              current_last_modified: currentVersion,
+            }
+          );
+        }
+      }
+      if (!live) throw new HttpError(404, `Trip ${id} not found`);
+    }
+
     if (op === 'update' && !TRIP_COLUMNS.some(
       (column) => Object.prototype.hasOwnProperty.call(input || {}, column)
     )) {
@@ -496,6 +536,7 @@ function stopWorker() {
 module.exports = {
   HttpError,
   parseTripId,
+  parseExpectedLastModified,
   writeLocal,
   applyEvent,
   getFlag,

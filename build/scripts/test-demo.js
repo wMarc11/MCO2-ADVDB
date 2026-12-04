@@ -127,6 +127,23 @@ async function runOnce() {
       if (spec.case === 3) {
         check(res.body.during_disagreed === true, `${label} should disagree before unblocking`);
         check(Boolean(res.body.expected_winner), `${label} expected winner missing`);
+
+        // Lost-update prevention: both writers send the same expected version,
+        // so one commits and the other must be rejected with 409.
+        const statuses = res.body.transactions.map((tx) => tx.status).sort();
+        check(
+          statuses.filter((status) => status === 200).length === 1
+            && statuses.filter((status) => status === 409).length === 1,
+          `${label} should have one 200 and one 409 (got ${statuses.join(', ')})`
+        );
+        check(
+          Array.isArray(res.body.occ?.accepted) && res.body.occ.accepted.length === 1,
+          `${label} OCC accepted list missing`
+        );
+        check(
+          Array.isArray(res.body.occ?.rejected) && res.body.occ.rejected.length === 1,
+          `${label} OCC rejected list missing`
+        );
       }
       if (spec.variant === 'update-update') {
         const final = res.body.snapshots.after.hera.local.value;

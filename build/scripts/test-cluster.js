@@ -348,6 +348,44 @@ const cases = {
       );
     }, 'hera and athena agree');
   },
+
+  async 'version-checked write: stale concurrent write gets 409, no lost update'() {
+    const id = 7; // athena's row
+    const base = Number((await getRow('athena', id))?.last_modified);
+
+    const [fromHera, fromAthena] = await Promise.all([
+      call('hera', 'PUT', `/api/trips/${id}`, {
+        total_amount: 61,
+        expected_last_modified: base,
+      }),
+      call('athena', 'PUT', `/api/trips/${id}`, {
+        total_amount: 62,
+        expected_last_modified: base,
+      }),
+    ]);
+
+    const statuses = [fromHera.status, fromAthena.status].sort();
+    check(
+      statuses[0] === 200 && statuses[1] === 409,
+      `one accepted and one conflicted (got ${fromHera.status}/${fromAthena.status})`
+    );
+
+    await until(async () => {
+      const [heraRow, athenaRow] = [await getRow('hera', id), await getRow('athena', id)];
+      return (
+        heraRow &&
+        athenaRow &&
+        Number(heraRow.total_amount) === Number(athenaRow.total_amount) &&
+        Number(heraRow.last_modified) === Number(athenaRow.last_modified)
+      );
+    }, 'holders agree after the version-checked race');
+
+    const finalAmount = Number((await getRow('hera', id)).total_amount);
+    check(
+      finalAmount === 61 || finalAmount === 62,
+      `final value is the accepted write (got ${finalAmount})`
+    );
+  },
 };
 
 async function runOnce(run) {

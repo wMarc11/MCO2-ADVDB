@@ -19,21 +19,60 @@ function idFromRequest(req) {
 }
 
 /**
- * Accepts a user write at this node. If this node owns the row, the write and
- * its outbox note happen in one local transaction. Otherwise the write is
- * forwarded to the owner, with hera as the fallback.
+ * Accepts a user write at this node.
+ *
+ * Blind writes keep the availability-first behavior: accept locally if this
+ * node stores the row, otherwise forward to the owner and fall back to hera so
+ * a queued note can be delivered after recovery.
+ *
+ * Version-checked writes (OCC) are different: they are executed only by the
+ * row's single write authority (the parity shard) and have no fallback. The
+ * authority locks the row, compares expected_last_modified, and rejects stale
+ * writes with 409. This is what prevents a concurrent update from being
+ * silently lost.
  */
-async function submit(op, tripId, fields, isolation) {
+async function submit(op, tripId, fields, isolation, expectedLastModified) {
+  const expected = repl.parseExpectedLastModified(expectedLastModified);
+
   if (op === 'insert' && (tripId === null || tripId === undefined || tripId === '')) {
     return repl.writeLocal('insert', null, fields, { isolation });
   }
 
   const id = repl.parseTripId(tripId);
+  const owner = cfg.ownerOf(id);
+
+  if (expected !== undefined) {
+    if (cfg.nodeId === owner) {
+      return repl.writeLocal(op, id, fields, {
+        isolation,
+        expectedLastModified: expected,
+      });
+    }
+
+    try {
+      const { data } = await transport.post(owner, '/internal/write', {
+        op,
+        id,
+        fields,
+        isolation,
+        expected_last_modified: expected,
+      });
+      return { ...data, forwarded_from: cfg.nodeId };
+    } catch (err) {
+      if (!err.unreachable && err.status !== 503) {
+        throw new HttpError(err.status || 502, err.message);
+      }
+      throw new HttpError(
+        503,
+        `Write authority ${owner} is unavailable; version-checked write not accepted (${err.message})`
+      );
+    }
+  }
+
   if (cfg.ownsRow(cfg.nodeId, id)) {
     return repl.writeLocal(op, id, fields, { isolation });
   }
 
-  const owner = cfg.ownerOf(id);
   const candidates = [owner, 'hera'].filter((node) => node !== cfg.nodeId);
   let lastUnreachable = null;
 
@@ -67,24 +106,57 @@ async function insertRecord(req, res) {
 }
 
 async function updateRecord(req, res) {
-  const { isolation, trip_id: bodyTripId, ...fields } = req.body || {};
-  const result = await submit('update', idFromRequest(req) ?? bodyTripId, fields, isolation);
+  const {
+    isolation,
+    trip_id: bodyTripId,
+    expected_last_modified: expectedLastModified,
+    ...fields
+  } = req.body || {};
+  const result = await submit(
+    'update',
+    idFromRequest(req) ?? bodyTripId,
+    fields,
+    isolation,
+    expectedLastModified
+  );
   res.json(result);
 }
 
 async function deleteRecord(req, res) {
-  const result = await submit('delete', idFromRequest(req), {}, req.query?.isolation || req.body?.isolation);
+  const expectedLastModified = req.query?.expected_last_modified ?? req.body?.expected_last_modified;
+  const result = await submit(
+    'delete',
+    idFromRequest(req),
+    {},
+    req.query?.isolation || req.body?.isolation,
+    expectedLastModified
+  );
   res.json(result);
+}
+
+// A read can optionally run in a transaction at the requested isolation level.
+// A single SELECT returns the same row at every level, but running the lab this
+// way proves the configured level is accepted and propagated to the reader.
+async function readLocalRow(id, isolation) {
+  if (!isolation) {
+    const rows = await db.query('SELECT * FROM trips WHERE trip_id = ?', [id]);
+    return rows[0] || null;
+  }
+  return db.withTransaction(async (conn) => {
+    const [rows] = await conn.query('SELECT * FROM trips WHERE trip_id = ?', [id]);
+    return rows[0] || null;
+  }, { isolation });
 }
 
 async function readRecord(req, res) {
   const id = repl.parseTripId(idFromRequest(req));
+  const isolation = req.query?.isolation;
   const localOwner = cfg.ownsRow(cfg.nodeId, id);
 
   // Fast path: this node holds the record. A local tombstone is authoritative:
   // never fall through and resurrect a stale live copy from another node.
   if (localOwner) {
-    const [row] = await db.query('SELECT * FROM trips WHERE trip_id = ?', [id]);
+    const row = await readLocalRow(id, isolation);
     if (row) {
       if (Number(row.is_deleted) !== 0) throw new HttpError(404, `Trip ${id} not found`);
       return res.json({ node: cfg.nodeId, served_by: cfg.nodeId, row });
@@ -94,12 +166,13 @@ async function readRecord(req, res) {
   }
 
   const candidates = [cfg.ownerOf(id), 'hera'].filter((node) => node !== cfg.nodeId);
+  const suffix = isolation ? `?isolation=${encodeURIComponent(String(isolation))}` : '';
   let sawNotFound = false;
   let lastError = null;
 
   for (const node of candidates) {
     try {
-      const { status, data } = await transport.get(node, `/api/trips/${id}`);
+      const { status, data } = await transport.get(node, `/api/trips/${id}${suffix}`);
       return res.status(status).json({
         ...data,
         node: cfg.nodeId,
@@ -162,8 +235,11 @@ async function receiveEvent(req, res) {
 }
 
 async function receiveWrite(req, res) {
-  const { op, id, fields, isolation } = req.body || {};
-  const result = await repl.writeLocal(op, id ?? null, fields || {}, { isolation });
+  const { op, id, fields, isolation, expected_last_modified: expectedLastModified } = req.body || {};
+  const result = await repl.writeLocal(op, id ?? null, fields || {}, {
+    isolation,
+    expectedLastModified,
+  });
   res.json({ ...result, handled_by: cfg.nodeId });
 }
 

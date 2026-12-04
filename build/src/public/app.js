@@ -6,7 +6,15 @@ const ROLE = { hera: 'central (full copy)', artemis: 'shard (even ids)', athena:
 
 let clusterFlags = {};
 let labResult = null;
-const records = { limit: 25, offset: 0, total: 0, rows: [], editingId: null };
+let recResult = null;
+const records = {
+  limit: 25,
+  offset: 0,
+  total: 0,
+  rows: [],
+  editingId: null,
+  editingLastModified: null,
+};
 
 // ---------------------------------------------------------------- utilities
 
@@ -186,6 +194,9 @@ function renderRecords() {
 
 function fillEditor(row) {
   records.editingId = row ? Number(row.trip_id) : null;
+  records.editingLastModified = row && row.last_modified !== null && row.last_modified !== undefined
+    ? Number(row.last_modified)
+    : null;
   $('editor-title').textContent = row ? `Edit trip ${row.trip_id}` : 'New record';
   $('editor-save').textContent = row ? 'Save changes' : 'Insert record';
   $('r-id').value = row ? row.trip_id : '';
@@ -218,6 +229,11 @@ async function saveRecord(event) {
   try {
     let result;
     if (records.editingId !== null) {
+      // Send the version this editor loaded. If another node changed the row
+      // in the meantime, the server returns 409 instead of losing that update.
+      if (records.editingLastModified !== null) {
+        payload.expected_last_modified = records.editingLastModified;
+      }
       result = await api(`/api/trips/${records.editingId}`, {
         method: 'PUT',
         headers: { 'content-type': 'application/json' },
@@ -235,19 +251,39 @@ async function saveRecord(event) {
     $('record-form').reset();
     await loadRecords();
   } catch (err) {
-    $('editor-msg').textContent = `Save failed: ${err.message}`;
+    if (err.status === 409) {
+      $('editor-msg').textContent =
+        'Not saved: this record changed on another node. Reloading the latest version; please retry.';
+      fillEditor(null);
+      $('record-form').reset();
+      await loadRecords();
+    } else {
+      $('editor-msg').textContent = `Save failed: ${err.message}`;
+    }
   }
 }
 
 async function deleteRecord(id) {
   if (!window.confirm(`Delete trip ${id}? It is removed as a tombstone so the delete replicates.`)) return;
+
+  const row = records.rows.find((item) => Number(item.trip_id) === Number(id));
+  const version = row && row.last_modified !== null && row.last_modified !== undefined
+    ? Number(row.last_modified)
+    : null;
+  const query = version === null ? '' : `?expected_last_modified=${version}`;
+
   try {
-    const result = await api(`/api/trips/${id}`, { method: 'DELETE' });
+    const result = await api(`/api/trips/${id}${query}`, { method: 'DELETE' });
     const note = result.note_id ? `, queued to ${result.target} as note ${result.note_id}` : '';
     setMsg('records-msg', `Deleted trip ${id}${note}.`);
     await loadRecords();
   } catch (err) {
-    setMsg('records-msg', `Delete failed: ${err.message}`, true);
+    if (err.status === 409) {
+      setMsg('records-msg', `Delete conflict: trip ${id} changed on another node. Reloading.`, true);
+      await loadRecords();
+    } else {
+      setMsg('records-msg', `Delete failed: ${err.message}`, true);
+    }
   }
 }
 
@@ -589,6 +625,130 @@ $('lab-download').addEventListener('click', () => {
   URL.revokeObjectURL(anchor.href);
 });
 
+// ----------------------------------------------------------------- recovery
+
+async function loadRecovery() {
+  try {
+    const data = await api('/api/recovery/cases');
+    const container = $('rec-case-list');
+    if (!data.available || !(data.cases || []).length) {
+      container.innerHTML = '<p class="muted">No recovery scenarios installed on this node yet.</p>';
+      return;
+    }
+
+    container.innerHTML = data.cases.map((entry) => `
+      <article class="case-card">
+        <h3>Case ${entry.case}${entry.title ? ` - ${esc(entry.title)}` : ''}</h3>
+        <p>${esc(entry.description)}</p>
+        <div class="case-actions">
+          ${entry.variants.map((variant) => `
+            <button data-case="${entry.case}" data-variant="${esc(variant.id)}" data-id="${entry.default_id}">${esc(variant.label)}</button>
+          `).join('')}
+        </div>
+      </article>`).join('');
+
+    container.querySelectorAll('button[data-case]').forEach((button) => {
+      button.addEventListener('click', () => runRecovery(button));
+    });
+
+    const first = data.cases[0];
+    if (first && !$('rec-id').value) $('rec-id').value = first.default_id;
+  } catch (err) {
+    $('rec-case-list').innerHTML = `<p class="muted">Could not load recovery catalog: ${esc(err.message)}</p>`;
+  }
+
+  try {
+    const { result } = await api('/api/recovery/last');
+    if (result) renderRecovery(result);
+  } catch (_) { /* no previous run */ }
+}
+
+async function runRecovery(button) {
+  const caseNo = Number(button.dataset.case);
+  const variant = button.dataset.variant;
+  const id = Number($('rec-id').value || button.dataset.id);
+
+  if (!Number.isInteger(id) || id < 9200 || id > 9299) {
+    setMsg('rec-status', 'Trip id must be between 9200 and 9299.', true);
+    return;
+  }
+
+  document.querySelectorAll('#rec-case-list button[data-case]').forEach((item) => { item.disabled = true; });
+  setMsg('rec-status', `Running recovery case ${caseNo} (${variant})...`);
+  try {
+    const result = await postJson('/api/recovery/run', { case: caseNo, variant, id });
+    renderRecovery(result);
+    setMsg('rec-status', `Finished ${result.run_id} - ${result.consistency.verdict}`);
+  } catch (err) {
+    setMsg('rec-status', err.status === 501 ? err.message : `Run failed: ${err.message}`, true);
+  } finally {
+    document.querySelectorAll('#rec-case-list button[data-case]').forEach((item) => { item.disabled = false; });
+  }
+}
+
+function renderRecovery(result) {
+  recResult = result;
+  $('rec-download').disabled = !result;
+
+  const verdict = result.consistency?.verdict || 'NO RUN';
+  const banner = $('rec-verdict');
+  banner.textContent = verdict;
+  banner.className = `verdict ${verdictClass(verdict)}`;
+
+  $('rec-meta').textContent =
+    `run=${fmt(result.run_id)} | case=${fmt(result.case)} ${fmt(result.variant)} | item=${fmt(result.item)} | ` +
+    `duration=${fmt(result.duration_ms)} ms | convergence=${fmt(result.convergence_ms)} ms | node=${fmt(result.node)}`;
+
+  renderNodeCards($('rec-nodes'), result.snapshots?.after || result.snapshots?.before || {});
+
+  const transactions = result.transactions || [];
+  $('rec-tx').innerHTML = transactions.length
+    ? transactions.map((tx) => {
+      const value = tx.op === 'read' ? tx.value : tx.after;
+      const note = tx.note_id ? `${fmt(tx.target)}#${tx.note_id}` : fmt(tx.error);
+      const ok = tx.status >= 200 && tx.status < 300;
+      return `<tr>
+        <td>${fmt(tx.tx)}</td>
+        <td>${fmt(tx.node)}</td>
+        <td>${fmt(tx.op)}</td>
+        <td class="${ok ? 'ok-text' : 'bad-text'}">${fmt(tx.status)}</td>
+        <td>${fmt(tx.served_by || tx.handled_by || tx.forwarded_from)}</td>
+        <td>${fmt(tx.before)}</td>
+        <td>${fmt(value)}</td>
+        <td>${fmt(tx.last_modified)}</td>
+        <td>${fmt(tx.last_origin)}</td>
+        <td>${fmt(tx.started_ms)}</td>
+        <td>${fmt(tx.ended_ms)}</td>
+        <td>${note}</td>
+      </tr>`;
+    }).join('')
+    : '<tr><td colspan="12" class="muted">No transactions recorded.</td></tr>';
+
+  renderChecks($('rec-checks'), result.consistency?.checks || []);
+
+  const notes = result.notes || [];
+  $('rec-notes').innerHTML = notes.length
+    ? notes.map((note) => `<li>${esc(note)}</li>`).join('')
+    : '<li class="muted">No notes.</li>';
+
+  $('rec-snapshots').textContent = JSON.stringify(result.snapshots || {}, null, 2);
+  $('rec-replication').textContent = JSON.stringify({
+    expected_winner: result.expected_winner,
+    during_disagreed: result.during_disagreed,
+    outbox: result.replication,
+  }, null, 2);
+}
+
+$('rec-download').addEventListener('click', () => {
+  if (!recResult) return;
+  const blob = new Blob([JSON.stringify(recResult, null, 2)], { type: 'application/json' });
+  const anchor = document.createElement('a');
+  anchor.href = URL.createObjectURL(blob);
+  anchor.download = `${recResult.run_id || 'recovery-result'}.json`;
+  anchor.click();
+  URL.revokeObjectURL(anchor.href);
+});
+
 // --------------------------------------------------------------------- boot
 
 function tickClock() {
@@ -608,5 +768,5 @@ function tickClock() {
     if (nodePill) nodePill.textContent = 'node: unavailable';
   }
 
-  await Promise.all([loadRecords(), loadReports(), loadLab()]);
+  await Promise.all([loadRecords(), loadReports(), loadLab(), loadRecovery()]);
 })();

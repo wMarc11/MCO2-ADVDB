@@ -90,10 +90,18 @@ function readView(res) {
   };
 }
 
-async function snapshot(id) {
+function readPath(id, isolation) {
+  if (!isolation) return `/api/trips/${id}`;
+  return `/api/trips/${id}?isolation=${encodeURIComponent(isolation)}`;
+}
+
+async function snapshot(id, isolation) {
   const out = {};
   await Promise.all(NODES.map(async (node) => {
-    const [read, local] = await Promise.all([get(node, `/api/trips/${id}`), localRow(node, id)]);
+    const [read, local] = await Promise.all([
+      get(node, readPath(id, isolation)),
+      localRow(node, id),
+    ]);
     out[node] = { read: readView(read), local: localView(local) };
   }));
   return out;
@@ -109,13 +117,13 @@ function sameLocal(a, b) {
     && Number(a.is_deleted) === Number(b.is_deleted);
 }
 
-async function waitConverged(id, timeoutMs = 15000) {
+async function waitConverged(id, timeoutMs = 15000, isolation) {
   const started = performance.now();
   const holders = holdersOf(id);
   let snap = null;
 
   while (performance.now() - started < timeoutMs) {
-    snap = await snapshot(id);
+    snap = await snapshot(id, isolation);
     const locals = holders.map((node) => snap[node].local);
     const agree = locals.every((row) => sameLocal(row, locals[0]));
     if (agree && (locals[0].status === 200 || locals.every((row) => row.status === 404))) {
@@ -306,6 +314,7 @@ function context() {
     localRow,
     localView,
     readView,
+    readPath,
     snapshot,
     sameLocal,
     waitConverged,
