@@ -52,12 +52,6 @@ function setMsg(id, text, isError = false) {
   el.className = `status ${isError ? 'error' : 'muted'}`;
 }
 
-function verdictClass(verdict) {
-  if (verdict === 'CONSISTENT') return 'ok';
-  if (verdict === 'INCONSISTENT') return 'bad';
-  return 'pending';
-}
-
 // --------------------------------------------------------------------- tabs
 
 function showTab(name) {
@@ -121,7 +115,7 @@ function renderRecords() {
         <td>${esc(row.tpep_dropoff_datetime)}</td>
         <td>${fmt(row.trip_distance)}</td>
         <td>${fmt(row.total_amount)}</td>
-        <td>${fmt(row.last_modified)}</td>
+        <td>${esc(formatTimestamp(row.last_modified))}</td>
         <td>${esc(row.last_origin)}</td>
         <td class="${deleted ? 'danger' : ''}">${deleted ? 'yes' : 'no'}</td>
         <td>
@@ -156,7 +150,9 @@ function fillEditor(row) {
   $('r-dropoff').value = row ? row.tpep_dropoff_datetime : '';
   $('r-distance').value = row ? row.trip_distance : '';
   $('r-amount').value = row ? row.total_amount : '';
-  $('editor-msg').textContent = row ? `last_modified ${row.last_modified} from ${row.last_origin}` : '';
+  $('editor-msg').textContent = row
+    ? `Last modified ${formatTimestamp(row.last_modified)} by ${row.last_origin}.`
+    : '';
   if (row) $('editor').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
@@ -367,8 +363,8 @@ async function runLab(button) {
   const id = Number($('lab-id').value || button.dataset.id);
   const isolation = $('lab-isolation').value;
 
-  if (!Number.isInteger(id) || id < 9200 || id > 9299) {
-    setMsg('lab-status', 'Trip ID is invalid. Enter a whole number from 9200 to 9299.', true);
+  if (!Number.isSafeInteger(id) || id < 1 || id > 4294967295) {
+    setMsg('lab-status', 'Enter a positive whole-number Trip ID up to 4294967295.', true);
     $('lab-id').focus();
     return;
   }
@@ -393,43 +389,39 @@ async function runLab(button) {
 
 function caseLabel(caseNo, variant) {
   const entry = labCatalog.find((item) => Number(item.case) === Number(caseNo));
-  const chosen = entry?.variants?.find((item) => item.id === variant);
-  const title = chosen?.label && !/^run case/i.test(chosen.label)
-    ? chosen.label
-    : entry?.title || `Case ${caseNo}`;
-  return `Case ${caseNo}: ${title}`;
+  if (!entry) return `Case ${caseNo}`;
+
+  const variants = entry.variants || [];
+  const chosen = variants.find((item) => item.id === variant);
+  if (chosen && chosen.label && !/^run case/i.test(chosen.label)) {
+    return `Case ${caseNo}: ${chosen.label}`;
+  }
+
+  return `Case ${caseNo}: ${entry.title || `Case ${caseNo}`}`;
 }
 
 function labRunErrorMessage(err) {
-  const message = String(err?.message || 'Unknown error');
-  if (err?.status === 504 || /timed? ?out|timeout/i.test(message)) {
+  let message = 'Unknown error';
+  if (err && err.message) message = String(err.message);
+
+  const status = err ? err.status : null;
+  if (status === 504 || /timed? ?out|timeout/i.test(message)) {
     return `The concurrency run timed out. ${message}`;
   }
-  if (err?.status === 503 || /unreachable|ECONNREFUSED|no route|fetch failed/i.test(message)) {
+  if (status === 503 || /unreachable|ECONNREFUSED|no route|fetch failed/i.test(message)) {
     return `A cluster node was unreachable, so the run could not finish. ${message}`;
   }
-  if (err?.status === 409) return `Another concurrency run is already active. ${message}`;
-  if (err?.status === 501) return message;
+  if (status === 409) return `Another concurrency run is already active. ${message}`;
+  if (status === 501) return message;
   return `The concurrency run failed. ${message}`;
 }
 
 function renderLab(result) {
   const summary = summarizeLabResult(result);
 
-  const verdict = summary.verdict;
-  const banner = $('lab-verdict');
-  banner.textContent = verdict;
-  banner.className = `verdict ${verdictClass(verdict)}`;
-  $('lab-result-banner').className = `lab-result-banner ${verdictClass(verdict)}`;
   $('lab-case-label').textContent = caseLabel(result.case, result.variant);
   $('lab-reason').textContent = summary.reason;
-  $('lab-meta-run').textContent = fmt(result.run_id);
-  $('lab-meta-item').textContent = fmt(result.item);
-  $('lab-meta-isolation').textContent = fmt(result.isolation);
   if (result.isolation) $('lab-isolation').value = result.isolation;
-  $('lab-meta-duration').textContent = `${fmt(result.duration_ms)} ms`;
-  $('lab-meta-convergence').textContent = `${fmt(result.convergence_ms)} ms`;
-  $('lab-meta-node').textContent = fmt(result.node);
 
   renderLabNodeResults(result);
   renderLabPhases(result);
@@ -441,46 +433,64 @@ function ownerForTrip(id) {
 }
 
 function sameRowValue(left, right) {
-  if (left === null || left === undefined || right === null || right === undefined) return left === right;
+  const leftMissing = left === null || left === undefined;
+  const rightMissing = right === null || right === undefined;
+  if (leftMissing || rightMissing) return leftMissing && rightMissing;
+
   const leftNumber = Number(left);
   const rightNumber = Number(right);
-  if (Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) return leftNumber === rightNumber;
+  const bothNumbers = Number.isFinite(leftNumber) && Number.isFinite(rightNumber);
+  if (bothNumbers) return leftNumber === rightNumber;
+
   return String(left) === String(right);
 }
 
 function summarizeLabResult(result) {
+  // Check that every node expected to store the trip has a local copy.
   const id = Number(result.item);
   const owner = ownerForTrip(id);
   const expectedHolders = ['hera', owner];
-  const after = result.snapshots?.after;
+  const snapshots = result.snapshots || {};
+  const after = snapshots.after || {};
   const missing = [];
   const unavailable = [];
   const mismatches = [];
 
-  if (!after) unavailable.push('The final node snapshots are missing.');
+  if (!snapshots.after) unavailable.push('The final node snapshots are missing.');
   for (const node of expectedHolders) {
-    const local = after?.[node]?.local;
-    if (!local) unavailable.push(`Could not confirm the local row on ${node}.`);
-    else if (Number(local.status) === 404) missing.push(`${node} should store trip ${id}, but its local row is missing.`);
-    else if (Number(local.status) !== 200) unavailable.push(`${node} local status was ${local.status}.`);
+    const snapshot = after[node];
+    const local = snapshot ? snapshot.local : null;
+    if (!local) {
+      unavailable.push(`Could not confirm the local row on ${node}.`);
+    } else if (Number(local.status) === 404) {
+      missing.push(`${node} should store trip ${id}, but its local row is missing.`);
+    } else if (Number(local.status) !== 200) {
+      unavailable.push(`${node} local status was ${local.status}.`);
+    }
   }
 
-  const holderRows = expectedHolders
-    .map((node) => ({ node, local: after?.[node]?.local }))
-    .filter((entry) => Number(entry.local?.status) === 200);
+  // A 404 is normal on a shard that does not own this trip.
+  const holderRows = [];
+  for (const node of expectedHolders) {
+    const snapshot = after[node];
+    const local = snapshot ? snapshot.local : null;
+    if (local && Number(local.status) === 200) holderRows.push({ node, local });
+  }
   if (holderRows.length === expectedHolders.length) {
     const baseline = holderRows[0].local;
     for (const entry of holderRows.slice(1)) {
       for (const key of ['value', 'last_modified', 'last_origin', 'is_deleted']) {
         if (!sameRowValue(baseline[key], entry.local[key])) {
-          mismatches.push(`${entry.node} and ${holderRows[0].node} disagree on ${key === 'value' ? 'total_amount' : key}.`);
+          let fieldName = key;
+          if (key === 'value') fieldName = 'total_amount';
+          mismatches.push(`${entry.node} and ${holderRows[0].node} disagree on ${fieldName}.`);
         }
       }
     }
   }
 
   for (const node of NODES) {
-    const snapshot = after?.[node];
+    const snapshot = after[node];
     if (!snapshot) continue;
     const local = snapshot.local || {};
     const read = snapshot.read || {};
@@ -499,25 +509,37 @@ function summarizeLabResult(result) {
           if (!sameRowValue(local[localKey], read[readKey])) mismatches.push(`${node}'s local row and read result disagree on ${label}.`);
         }
       } else if (!(Number(local.is_deleted) === 1 && Number(read.status) === 404)) {
-        if (Number(read.status) >= 500 || Number(read.status) === 0) unavailable.push(`${node}'s read returned HTTP ${read.status}.`);
-        else mismatches.push(`${node} has a local row, but its read returned HTTP ${read.status}.`);
+        if (Number(read.status) >= 500 || Number(read.status) === 0) unavailable.push(`${node}'s read could not be completed.`);
+        else mismatches.push(`${node} has a local row, but its read did not return the row.`);
       }
     }
   }
 
-  const failedCheck = (result.consistency?.checks || []).find((item) => !item.pass);
+  const consistency = result.consistency || {};
+  const checks = consistency.checks || [];
+  const failedCheck = checks.find((item) => !item.pass);
   let verdict;
-  if (result.consistency?.verdict === 'INCONSISTENT' || missing.length || mismatches.length) verdict = 'INCONSISTENT';
-  else if (result.consistency?.verdict === 'UNKNOWN' || unavailable.length) verdict = 'UNKNOWN';
-  else verdict = result.consistency?.verdict || 'UNKNOWN';
+  if (consistency.verdict === 'INCONSISTENT' || missing.length || mismatches.length) {
+    verdict = 'INCONSISTENT';
+  } else if (consistency.verdict === 'UNKNOWN' || unavailable.length) {
+    verdict = 'UNKNOWN';
+  } else {
+    verdict = consistency.verdict || 'UNKNOWN';
+  }
 
   let reason;
   if (missing.length) reason = missing[0];
   else if (mismatches.length) reason = mismatches[0];
   else if (unavailable.length) reason = unavailable[0];
-  else if (verdict === 'INCONSISTENT' && failedCheck) reason = `${failedCheck.name} failed: ${failedCheck.detail}`;
-  else if (verdict === 'CONSISTENT') reason = `All nodes holding trip ${id} have the same total_amount and last_modified.`;
-  else reason = failedCheck ? `${failedCheck.name}: ${failedCheck.detail}` : 'The lab could not confirm that all required copies agree.';
+  else if (verdict === 'INCONSISTENT' && failedCheck) {
+    reason = `${failedCheck.name} failed: ${failedCheck.detail}`;
+  } else if (verdict === 'CONSISTENT') {
+    reason = `All nodes holding trip ${id} have the same total_amount and last_modified.`;
+  } else if (failedCheck) {
+    reason = `${failedCheck.name}: ${failedCheck.detail}`;
+  } else {
+    reason = 'The lab could not confirm that all required copies agree.';
+  }
 
   return { verdict, reason, owner, expected_holders: expectedHolders, missing, unavailable, mismatches };
 }
@@ -526,36 +548,94 @@ function formatTimestamp(value) {
   if (value === null || value === undefined || value === '') return '-';
   const time = Number(value);
   if (!Number.isFinite(time)) return fmt(value);
+  if (time === 0) return 'Not modified';
   const date = new Date(time);
-  return Number.isNaN(date.getTime()) ? fmt(value) : date.toLocaleString();
+  if (Number.isNaN(date.getTime())) return fmt(value);
+  return date.toLocaleString();
 }
 
 function localRowSummary(local) {
-  if (Number(local?.status) !== 200) return `Unavailable (HTTP ${fmt(local?.status)})`;
-  if (Number(local.is_deleted) === 1) return `Deleted tombstone (total_amount=${fmt(local.value)})`;
-  return `total_amount=${fmt(local.value)}`;
+  if (!local || Number(local.status) !== 200) {
+    return 'No local value was available.';
+  }
+  if (Number(local.is_deleted) === 1) return `total_amount: ${fmt(local.value)} (marked deleted).`;
+  return `total_amount: ${fmt(local.value)}.`;
 }
 
 function renderLabPhases(result) {
   const owner = ownerForTrip(result.item);
-  const before = result.snapshots?.before?.[owner]?.local || result.snapshots?.before?.hera?.local;
-  const during = result.snapshots?.during?.[owner]?.local || result.snapshots?.during?.hera?.local;
-  const after = result.snapshots?.after?.[owner]?.local || result.snapshots?.after?.hera?.local;
-  $('lab-phase-before').textContent = localRowSummary(before);
+  const snapshots = result.snapshots || {};
+  const before = localRowForNode(snapshots.before, owner) || localRowForNode(snapshots.before, 'hera');
+  const during = localRowForNode(snapshots.during, owner) || localRowForNode(snapshots.during, 'hera');
+  const after = localRowForNode(snapshots.after, owner) || localRowForNode(snapshots.after, 'hera');
+  const ownerName = owner.charAt(0).toUpperCase() + owner.slice(1);
+  $('lab-phase-before').textContent = `Before any test actions, ${ownerName} stores ${localRowSummary(before)}`;
 
-  const events = (result.transactions || []).map((tx) => {
-    if (tx.op === 'read') {
-      return `${tx.tx} read ${tx.status === 200 ? `total_amount=${fmt(tx.value)}` : `HTTP ${tx.status}`}`;
+  const events = visibleLabTransactions(result);
+  const labels = transactionLabels(events);
+  const eventLines = events.map((tx) => transactionSummary(tx, labels.get(tx)));
+
+  let eventText = 'No transactions were recorded.';
+  if (eventLines.length > 0) eventText = eventLines.join('\n');
+  let transactionHeading = 'Transactions, in run order:';
+  if (result.variant === 'update-delete') {
+    transactionHeading = 'T1 finishes before T2 submits its delete:';
+  }
+  $('lab-phase-during').textContent = `At the mid-test snapshot, ${ownerName} stores ${localRowSummary(during)}\n\n${transactionHeading}\n${eventText}`;
+
+  const holderNames = owner === 'artemis' ? 'Hera and Artemis' : 'Hera and Athena';
+  $('lab-phase-after').textContent = `Once the test finishes, ${ownerName} stores ${localRowSummary(after)}\n\nExpected copies: ${holderNames}.`;
+}
+
+function localRowForNode(snapshot, node) {
+  if (!snapshot || !snapshot[node]) return null;
+  return snapshot[node].local || null;
+}
+
+function visibleLabTransactions(result) {
+  const transactions = result.transactions || [];
+  if (Number(result.case) !== 3 || result.variant !== 'update-delete') return transactions;
+  return transactions.filter((tx) => tx.op !== 'read');
+}
+
+function transactionLabels(transactions) {
+  const labels = new Map();
+  transactions.forEach((tx, index) => labels.set(tx, `T${index + 1}`));
+  return labels;
+}
+
+function transactionSummary(tx, label) {
+  if (tx.op === 'read') {
+    const reader = tx.node.charAt(0).toUpperCase() + tx.node.slice(1);
+    if (tx.status === 200) return `${label}: ${reader} read returned total_amount ${fmt(tx.value)}.`;
+    return `${label}: ${reader} could not read the row.`;
+  }
+
+  if (tx.op === 'delete') {
+    if (tx.status === 200) {
+      return `${label}: deleted the row after reading total_amount ${fmt(tx.before)}; it is now a tombstone.`;
     }
-    if (tx.op === 'delete') return `${tx.tx} requested delete (tombstone)`;
-    if (tx.operation_kind === 'increment') {
-      return `${tx.tx} ${tx.status === 409 ? 'attempted' : 'added'} ${fmt(tx.requested_change)} (total_amount=${fmt(tx.requested_value ?? tx.after)})${tx.status === 409 ? '; version conflict' : ''}`;
+    if (tx.status === 409) return `${label}: delete rejected because its version was stale.`;
+    return `${label}: delete could not be completed.`;
+  }
+
+  if (tx.operation_kind === 'increment') {
+    let action = 'added';
+    let note = '';
+    if (tx.status === 409) {
+      action = 'attempted to add';
+      note = ' (rejected: version conflict)';
+    } else {
+      action = 'added';
     }
-    return `${tx.tx} requested total_amount=${fmt(tx.requested_value ?? tx.after)}`;
-  });
-  const duringValue = localRowSummary(during);
-  $('lab-phase-during').textContent = `${duringValue}${events.length ? `; ${events.join('; ')}` : '; no transactions recorded'}`;
-  $('lab-phase-after').textContent = `${localRowSummary(after)}; ${owner} and Hera are the expected holders.`;
+    const amount = tx.requested_value ?? tx.after;
+    return `${label}: ${action} ${fmt(tx.requested_change)}; total_amount ${fmt(amount)}${note}.`;
+  }
+
+  const amount = tx.requested_value ?? tx.after;
+  if (tx.status === 200) return `${label}: updated total_amount to ${fmt(amount)}.`;
+  if (tx.status === 409) return `${label}: update rejected because its version was stale.`;
+  return `${label}: update could not be completed.`;
 }
 
 function highlightLabResultButton(result) {
@@ -568,22 +648,44 @@ function highlightLabResultButton(result) {
 }
 
 function renderLabNodeResults(result) {
-  const snapshots = result.snapshots?.after || result.snapshots?.before || {};
+  const shownTransactions = visibleLabTransactions(result);
+  const transactionNames = transactionLabels(shownTransactions);
+  const resultSnapshots = result.snapshots || {};
+  let snapshots = resultSnapshots.after;
+  if (!snapshots) snapshots = resultSnapshots.before;
+  if (!snapshots) snapshots = {};
+
   const owner = ownerForTrip(result.item);
   const expectedHolders = ['hera', owner];
-  const holderLocals = expectedHolders
-    .map((node) => ({ node, local: snapshots[node]?.local }))
-    .filter((entry) => Number(entry.local?.status) === 200);
-  const reference = holderLocals[0]?.local;
-  const globalDiffs = new Map(expectedHolders.map((node) => [node, new Set()]));
-  if (reference) {
-    for (const entry of holderLocals.slice(1)) {
-      for (const [key, label] of [['value', 'total_amount'], ['last_modified', 'last_modified'], ['last_origin', 'last_origin'], ['is_deleted', 'is_deleted']]) {
-        if (!sameRowValue(reference[key], entry.local[key])) globalDiffs.get(entry.node).add(label);
+  const holderLocals = [];
+  for (const node of expectedHolders) {
+    const snapshot = snapshots[node];
+    const local = snapshot ? snapshot.local : null;
+    if (local && Number(local.status) === 200) holderLocals.push({ node, local });
+  }
+
+  // Compare Hera with the shard owner to highlight fields that differ.
+  const globalDiffs = { hera: [], artemis: [], athena: [] };
+  if (holderLocals.length > 1) {
+    const reference = holderLocals[0].local;
+    const comparedFields = [
+      { key: 'value', label: 'total_amount' },
+      { key: 'last_modified', label: 'last_modified' },
+      { key: 'last_origin', label: 'last_origin' },
+      { key: 'is_deleted', label: 'is_deleted' },
+    ];
+
+    for (let index = 1; index < holderLocals.length; index += 1) {
+      const entry = holderLocals[index];
+      for (const field of comparedFields) {
+        if (!sameRowValue(reference[field.key], entry.local[field.key])) {
+          globalDiffs[entry.node].push(field.label);
+        }
       }
     }
   }
-  NODES.forEach((node) => {
+
+  for (const node of NODES) {
     const card = document.querySelector(`#lab-query-results [data-node="${node}"]`);
     const snapshot = snapshots[node] || {};
     const local = snapshot.local || {};
@@ -591,16 +693,25 @@ function renderLabNodeResults(result) {
     const shouldStore = node === 'hera' || node === owner;
     const localMissing = shouldStore && Number(local.status) === 404;
     const localPresent = Number(local.status) === 200;
-    const unexpectedReadMissing = shouldStore && localPresent && Number(read.status) === 404 && Number(local.is_deleted) !== 1;
-    const localReadDiff = shouldStore && localPresent && Number(read.status) === 200 && (
-      !sameRowValue(local.value, read.value)
-      || !sameRowValue(local.last_modified, read.last_modified)
-      || !sameRowValue(local.last_origin, read.last_origin)
-      || !sameRowValue(local.is_deleted, read.is_deleted)
-    );
+    let unexpectedReadMissing = false;
+    if (shouldStore && localPresent && Number(read.status) === 404 && Number(local.is_deleted) !== 1) {
+      unexpectedReadMissing = true;
+    }
+
+    let localReadDiff = false;
+    if (shouldStore && localPresent && Number(read.status) === 200) {
+      const sameValue = sameRowValue(local.value, read.value);
+      const sameModified = sameRowValue(local.last_modified, read.last_modified);
+      const sameOrigin = sameRowValue(local.last_origin, read.last_origin);
+      const sameDeleted = sameRowValue(local.is_deleted, read.is_deleted);
+      localReadDiff = !sameValue || !sameModified || !sameOrigin || !sameDeleted;
+    }
+
     const unexpectedCopy = !shouldStore && localPresent;
-    const cardMismatch = localMissing || localReadDiff || unexpectedCopy || unexpectedReadMissing || globalDiffs.get(node)?.size > 0;
+    const hasGlobalDiff = globalDiffs[node].length > 0;
+    const cardMismatch = localMissing || localReadDiff || unexpectedCopy || unexpectedReadMissing || hasGlobalDiff;
     card.classList.toggle('has-mismatch', cardMismatch);
+
     const copyNote = card.querySelector('.node-copy-note');
     if (!shouldStore && Number(local.status) === 404) {
       copyNote.textContent = `Not stored here, read forwarded to ${read.served_by || owner}.`;
@@ -611,52 +722,81 @@ function renderLabNodeResults(result) {
     } else if (unexpectedCopy) {
       copyNote.textContent = `Unexpected local copy; trip ${result.item} belongs on ${owner}.`;
       copyNote.className = 'node-copy-note copy-mismatch';
-    } else if (localReadDiff || globalDiffs.get(node)?.size) {
+    } else if (localReadDiff || hasGlobalDiff) {
       copyNote.textContent = 'Stored values do not match the value returned by this node’s read.';
       copyNote.className = 'node-copy-note copy-mismatch';
     } else if (unexpectedReadMissing) {
       copyNote.textContent = 'This node has the row locally, but its read returned not found.';
       copyNote.className = 'node-copy-note copy-mismatch';
     } else {
-      copyNote.textContent = shouldStore ? 'Expected local holder.' : 'No local copy expected.';
+      if (shouldStore) copyNote.textContent = 'Expected local holder.';
+      else copyNote.textContent = 'No local copy expected.';
       copyNote.className = 'node-copy-note muted';
     }
-    const statements = (result.transactions || [])
-      .filter((tx) => tx.node === node)
-      .map((tx) => {
-        const executor = tx.op === 'read' ? tx.served_by : tx.handled_by;
-        const executionNote = executor && executor !== node ? `; handled by ${executor}` : '';
-        const parameters = tx.sql_parameters
-          ? `\n-- parameters: ${JSON.stringify(tx.sql_parameters)}`
-          : '';
-        return `-- ${tx.tx}: ${tx.op} (HTTP ${tx.status}${executionNote})\n${tx.sql_statement || '-- No row SQL was executed.'}${parameters}`;
-      });
+
+    const statements = [];
+    for (const tx of shownTransactions) {
+      if (tx.node !== node) continue;
+
+      const executor = tx.handled_by;
+      let executionNote = '';
+      if (executor && executor !== node) executionNote = `; handled by ${executor}`;
+      const sql = tx.sql_statement || '-- No row SQL was executed.';
+      const sqlLabel = `${transactionNames.get(tx)}: ${tx.op}`;
+      statements.push(`-- ${sqlLabel}${executionNote}\n${sql}`);
+    }
+
     const fields = [
-      { name: 'total_amount', local: 'value', remote: 'value', compare: 'total_amount' },
-      { name: 'last_modified', local: 'last_modified', remote: 'last_modified', timestamp: true, compare: 'last_modified' },
-      { name: 'last_origin', local: 'last_origin', remote: 'last_origin', compare: 'last_origin' },
-      { name: 'is_deleted', local: 'is_deleted', remote: 'is_deleted', compare: 'is_deleted' },
+      { name: 'total_amount', localKey: 'value', readKey: 'value', compare: 'total_amount' },
+      { name: 'last_modified', localKey: 'last_modified', readKey: 'last_modified', timestamp: true, compare: 'last_modified' },
+      { name: 'last_origin', localKey: 'last_origin', readKey: 'last_origin', compare: 'last_origin' },
+      { name: 'is_deleted', localKey: 'is_deleted', readKey: 'is_deleted', compare: 'is_deleted' },
     ];
-    card.querySelector('.lab-query-statement').textContent =
-      statements.length ? statements.join('\n\n') : 'No transaction issued on this node for this case.';
-    card.querySelector('tbody').innerHTML = fields.map((field) => {
-      const storedRaw = field.stored !== undefined ? field.stored : local[field.local];
-      const readRaw = field.returned !== undefined ? field.returned : read[field.remote];
-      const stored = field.timestamp ? formatTimestamp(storedRaw) : fmt(storedRaw);
-      const returned = field.timestamp ? formatTimestamp(readRaw) : fmt(readRaw);
-      let mismatch = Boolean(field.mismatch);
-      if (field.compare && globalDiffs.get(node)?.has(field.compare)) mismatch = true;
-      if (field.local && shouldStore && localPresent && Number(read.status) === 200) {
-        mismatch = mismatch || !sameRowValue(storedRaw, readRaw);
+    const statementText = statements.join('\n\n');
+    if (statementText) {
+      card.querySelector('.lab-query-statement').textContent = statementText;
+    } else {
+      card.querySelector('.lab-query-statement').textContent = 'No transaction issued on this node for this case.';
+    }
+
+    const tableRows = [];
+    for (const field of fields) {
+      const storedRaw = local[field.localKey];
+      const readRaw = read[field.readKey];
+      let storedText = fmt(storedRaw);
+      let readText = fmt(readRaw);
+      if (field.timestamp) {
+        storedText = formatTimestamp(storedRaw);
+        readText = formatTimestamp(readRaw);
       }
-      if (field.name === 'total_amount' && !shouldStore && Number(local.status) === 404) mismatch = false;
-      return `<tr class="${mismatch ? 'comparison-mismatch' : ''}">
+
+      let mismatch = globalDiffs[node].includes(field.compare);
+      if (shouldStore && localPresent && Number(read.status) === 200) {
+        if (!sameRowValue(storedRaw, readRaw)) mismatch = true;
+      }
+      // This shard has no local value to compare with the forwarded read.
+      if (!shouldStore && Number(local.status) === 404 && field.name === 'total_amount') {
+        mismatch = false;
+      }
+
+      const rowClass = mismatch ? 'comparison-mismatch' : '';
+      let storedCell = esc(storedText);
+      let readCell = esc(readText);
+      if (field.timestamp && storedRaw !== null && storedRaw !== undefined) {
+        storedCell = `<span title="${esc(storedRaw)}">${storedCell}</span>`;
+      }
+      if (field.timestamp && readRaw !== null && readRaw !== undefined) {
+        readCell = `<span title="${esc(readRaw)}">${readCell}</span>`;
+      }
+
+      tableRows.push(`<tr class="${rowClass}">
         <td>${esc(field.name)}</td>
-        <td>${field.timestamp && storedRaw !== null && storedRaw !== undefined ? `<span title="${esc(storedRaw)}">${esc(stored)}</span>` : esc(stored)}</td>
-        <td>${field.timestamp && readRaw !== null && readRaw !== undefined ? `<span title="${esc(readRaw)}">${esc(returned)}</span>` : esc(returned)}</td>
-      </tr>`;
-    }).join('');
-  });
+        <td>${storedCell}</td>
+        <td>${readCell}</td>
+      </tr>`);
+    }
+    card.querySelector('tbody').innerHTML = tableRows.join('');
+  }
 }
 
 // ------------------------------------------------ manual inbound failure

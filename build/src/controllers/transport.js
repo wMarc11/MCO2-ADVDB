@@ -9,11 +9,14 @@ function baseUrl(node) {
   }
 
   const trimmed = String(configured).trim().replace(/\/+$/, '');
-  return /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  return `http://${trimmed}`;
 }
 
 function networkError(node, err) {
-  const error = new Error(`${node} unreachable: ${err.cause?.code || err.message}`);
+  let reason = err.message;
+  if (err.cause && err.cause.code) reason = err.cause.code;
+  const error = new Error(`${node} unreachable: ${reason}`);
   error.unreachable = true;
   error.cause = err;
   return error;
@@ -22,7 +25,9 @@ function networkError(node, err) {
 async function parseResponse(node, res) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const error = new Error(data?.error || `${node} replied ${res.status}`);
+    let message = `${node} replied ${res.status}`;
+    if (data && data.error) message = data.error;
+    const error = new Error(message);
     error.status = res.status;
     error.unreachable = false;
     throw error;

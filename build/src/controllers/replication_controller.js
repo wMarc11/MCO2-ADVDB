@@ -3,13 +3,10 @@ const cfg = require('../config');
 const db = require('../db');
 const repl = require('./replication_helpers');
 const transport = require('./transport');
+const { wrap } = require('./controller_utils');
 
 const { HttpError } = repl;
 const router = express.Router();
-
-function wrap(fn) {
-  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-}
 
 function idFromRequest(req) {
   if (req.params && req.params.id !== undefined) return req.params.id;
@@ -73,7 +70,10 @@ async function submit(op, tripId, fields, isolation, expectedLastModified) {
     return repl.writeLocal(op, id, fields, { isolation });
   }
 
-  const candidates = [owner, 'hera'].filter((node) => node !== cfg.nodeId);
+  // Try the shard owner first. Blind writes can fall back to Hera.
+  const candidates = [];
+  if (owner !== cfg.nodeId) candidates.push(owner);
+  if (cfg.nodeId !== 'hera') candidates.push('hera');
   let lastUnreachable = null;
 
   for (const node of candidates) {
@@ -93,14 +93,18 @@ async function submit(op, tripId, fields, isolation, expectedLastModified) {
     }
   }
 
-  throw new HttpError(
-    503,
-    `Neither ${owner} nor hera is available; write not accepted (${lastUnreachable?.message || 'no route'})`
-  );
+  let reason = 'no route';
+  if (lastUnreachable && lastUnreachable.message) reason = lastUnreachable.message;
+  throw new HttpError(503, `Neither ${owner} nor hera is available; write not accepted (${reason})`);
 }
 
 async function insertRecord(req, res) {
-  const { trip_id: tripId, isolation, ...fields } = req.body || {};
+  const body = req.body || {};
+  const tripId = body.trip_id;
+  const isolation = body.isolation;
+  const fields = { ...body };
+  delete fields.trip_id;
+  delete fields.isolation;
   const result = await submit('insert', tripId ?? null, fields, isolation);
   res.status(201).json(result);
 }
@@ -123,12 +127,20 @@ async function updateRecord(req, res) {
 }
 
 async function deleteRecord(req, res) {
-  const expectedLastModified = req.query?.expected_last_modified ?? req.body?.expected_last_modified;
+  const query = req.query || {};
+  const body = req.body || {};
+  let expectedLastModified = query.expected_last_modified;
+  if (expectedLastModified === undefined || expectedLastModified === null) {
+    expectedLastModified = body.expected_last_modified;
+  }
+
+  let isolation = query.isolation;
+  if (!isolation) isolation = body.isolation;
   const result = await submit(
     'delete',
     idFromRequest(req),
     {},
-    req.query?.isolation || req.body?.isolation,
+    isolation,
     expectedLastModified
   );
   res.json(result);
@@ -150,7 +162,8 @@ async function readLocalRow(id, isolation) {
 
 async function readRecord(req, res) {
   const id = repl.parseTripId(idFromRequest(req));
-  const isolation = req.query?.isolation;
+  const query = req.query || {};
+  const isolation = query.isolation;
   const localOwner = cfg.ownsRow(cfg.nodeId, id);
 
   // Fast path: this node holds the record. A local tombstone is authoritative:
@@ -171,8 +184,14 @@ async function readRecord(req, res) {
     // not replicated yet. Fall through and ask hera before answering 404.
   }
 
-  const candidates = [cfg.ownerOf(id), 'hera'].filter((node) => node !== cfg.nodeId);
-  const suffix = isolation ? `?isolation=${encodeURIComponent(String(isolation))}` : '';
+  // Try the owner first, then Hera's full copy.
+  const candidates = [];
+  const owner = cfg.ownerOf(id);
+  if (owner !== cfg.nodeId) candidates.push(owner);
+  if (cfg.nodeId !== 'hera') candidates.push('hera');
+
+  let suffix = '';
+  if (isolation) suffix = `?isolation=${encodeURIComponent(String(isolation))}`;
   let sawNotFound = false;
   let lastError = null;
 
@@ -195,17 +214,19 @@ async function readRecord(req, res) {
   }
 
   if (localOwner || sawNotFound) throw new HttpError(404, `Trip ${id} not found`);
-  throw new HttpError(
-    503,
-    `No node holding trip ${id} is reachable (${lastError?.message || 'no route'})`
-  );
+  let reason = 'no route';
+  if (lastError && lastError.message) reason = lastError.message;
+  throw new HttpError(503, `No node holding trip ${id} is reachable (${reason})`);
 }
 
 async function outbox(req, res) {
-  const status = req.query.status === 'APPLIED'
-    ? 'APPLIED'
-    : req.query.status === 'ALL' ? null : 'PENDING';
-  const limit = Math.max(1, Math.min(Number(req.query.limit) || 50, 500));
+  const query = req.query || {};
+  let status = 'PENDING';
+  if (query.status === 'APPLIED') status = 'APPLIED';
+  if (query.status === 'ALL') status = null;
+
+  const requestedLimit = Number(query.limit) || 50;
+  const limit = Math.max(1, Math.min(requestedLimit, 500));
   const rows = await db.query(
     `SELECT note_id, origin_node, operation, trip_id, target_node, status, attempts,
             last_error, created_at, applied_at
@@ -225,14 +246,16 @@ async function getNodeState(req, res) {
 }
 
 async function setNodeState(req, res) {
+  const body = req.body || {};
   for (const name of ['block_inbound', 'block_outbound']) {
-    if (typeof req.body?.[name] === 'boolean') await repl.setFlag(name, req.body[name]);
+    if (typeof body[name] === 'boolean') await repl.setFlag(name, body[name]);
   }
   await getNodeState(req, res);
 }
 
 async function flush(req, res) {
-  res.json({ node: cfg.nodeId, ...(await repl.tick({ force: true })) });
+  const result = await repl.tick({ force: true });
+  res.json({ node: cfg.nodeId, ...result });
 }
 
 async function receiveEvent(req, res) {
@@ -241,9 +264,12 @@ async function receiveEvent(req, res) {
 }
 
 async function receiveWrite(req, res) {
-  const { op, id, fields, isolation, expected_last_modified: expectedLastModified } = req.body || {};
-  const result = await repl.writeLocal(op, id ?? null, fields || {}, {
-    isolation,
+  const body = req.body || {};
+  const expectedLastModified = body.expected_last_modified;
+  const fields = body.fields || {};
+  const id = body.id === undefined ? null : body.id;
+  const result = await repl.writeLocal(body.op, id, fields, {
+    isolation: body.isolation,
     expectedLastModified,
   });
   res.json({ ...result, handled_by: cfg.nodeId });

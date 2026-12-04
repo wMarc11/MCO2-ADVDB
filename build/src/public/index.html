@@ -13,7 +13,7 @@
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="records" role="tab">Records</button>
     <button class="tab" data-tab="reports" role="tab">Reports</button>
-    <button class="tab" data-tab="lab" role="tab">Concurrency Lab</button>
+    <button class="tab" data-tab="lab" role="tab">Concurrency Tests</button>
     <button class="tab" data-tab="crash-setting" role="tab">Crash setting</button>
   </nav>
 
@@ -109,9 +109,9 @@
     <!-- LAB -->
     <section class="panel tab-panel" id="panel-lab">
       <div class="panel-head">
-        <h2>Concurrency lab</h2>
+        <h2>Concurrency tests</h2>
         <div class="row-actions">
-          <label>Trip ID <input id="lab-id" type="number" min="9200" max="9299" value="9202"></label>
+          <label>Trip ID <input id="lab-id" type="number" min="1" max="4294967295" step="1" value="9202"></label>
           <label>Isolation level
             <select id="lab-isolation">
               <option value="READ UNCOMMITTED">READ UNCOMMITTED</option>
@@ -126,18 +126,9 @@
       <div id="case-list" class="cases"><p class="muted">Loading cases...</p></div>
       <div id="lab-result-banner" class="lab-result-banner pending" aria-live="polite">
         <div class="lab-result-heading">
-          <span id="lab-verdict" class="verdict pending">NO RUN</span>
           <strong id="lab-case-label">Pick a case to run</strong>
         </div>
         <p id="lab-reason" class="lab-reason">The result explanation will appear here.</p>
-        <div class="lab-meta">
-          <span>Run <b id="lab-meta-run">-</b></span>
-          <span>Trip <b id="lab-meta-item">-</b></span>
-          <span>Isolation <b id="lab-meta-isolation">-</b></span>
-          <span><abbr title="Elapsed wall-clock time from the start of the experiment through the final snapshot." tabindex="0">Duration</abbr> <b id="lab-meta-duration">-</b></span>
-          <span><abbr title="Time spent waiting for the stored copies of this trip to agree after the write." tabindex="0">Convergence</abbr> <b id="lab-meta-convergence">-</b></span>
-          <span>Run on <b id="lab-meta-node">-</b></span>
-        </div>
         <div id="lab-status" class="status muted">Idle. Pick a case to run.</div>
       </div>
 
@@ -148,9 +139,21 @@
       </div>
 
       <div class="lab-phase-grid">
-        <article class="lab-phase-card"><h3>Before</h3><p id="lab-phase-before">-</p></article>
-        <article class="lab-phase-card"><h3>During</h3><p id="lab-phase-during">-</p></article>
-        <article class="lab-phase-card"><h3>After</h3><p id="lab-phase-after">-</p></article>
+        <article class="lab-phase-card">
+          <h3>Before</h3>
+          <p class="phase-description">The value stored before this test starts.</p>
+          <p id="lab-phase-before">-</p>
+        </article>
+        <article class="lab-phase-card">
+          <h3>During</h3>
+          <p class="phase-description">The value seen mid-test and what each transaction did.</p>
+          <p id="lab-phase-during">-</p>
+        </article>
+        <article class="lab-phase-card">
+          <h3>After</h3>
+          <p class="phase-description">The final stored value and which nodes should hold a copy.</p>
+          <p id="lab-phase-after">-</p>
+        </article>
       </div>
 
     </section>

@@ -10,6 +10,7 @@ const reportsController = require('./controllers/reports_controller');
 const demoController = require('./controllers/demo_controller');
 const recoveryController = require('./controllers/recovery_controller');
 const repl = require('./controllers/replication_helpers');
+const { wrap } = require('./controllers/controller_utils');
 
 const app = express();
 app.use(express.json());
@@ -21,10 +22,6 @@ app.use(reportsController.router);
 app.use('/api/demo', demoController);
 app.use('/api/recovery', recoveryController);
 app.use('/replicate', replicationRoutes);
-
-function wrap(fn) {
-  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-}
 
 // Quick proof that the correct node is alive
 app.get('/api/health', (req, res) => {

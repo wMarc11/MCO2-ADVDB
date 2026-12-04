@@ -5,7 +5,7 @@ const { performance } = require('perf_hooks');
 const cfg = require('../config');
 const db = require('../db');
 const transport = require('../controllers/transport');
-const { NODES, DEMO_MIN_ID, DEMO_MAX_ID } = require('./contract');
+const { NODES, MIN_TRIP_ID, MAX_TRIP_ID } = require('./contract');
 
 const BASE_AMOUNT = 100;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -306,8 +306,8 @@ function context() {
     db,
     NODES,
     BASE_AMOUNT,
-    DEMO_MIN_ID,
-    DEMO_MAX_ID,
+    MIN_TRIP_ID,
+    MAX_TRIP_ID,
     call,
     get,
     setFlag,

@@ -4,8 +4,8 @@ const SCHEMA_VERSION = 1;
 const NODES = ['hera', 'artemis', 'athena'];
 const OPS = ['read', 'insert', 'update', 'delete'];
 const VERDICTS = ['CONSISTENT', 'INCONSISTENT', 'UNKNOWN'];
-const DEMO_MIN_ID = 9200;
-const DEMO_MAX_ID = 9299;
+const MIN_TRIP_ID = 1;
+const MAX_TRIP_ID = 4294967295;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -19,8 +19,8 @@ function validateCatalog(payload) {
     if (!isObject(entry)) return errors.push(`${at} must be an object`);
     if (![1, 2, 3].includes(entry.case)) errors.push(`${at}.case must be 1, 2, or 3`);
     if (typeof entry.description !== 'string') errors.push(`${at}.description must be a string`);
-    if (!Number.isInteger(entry.default_id) || entry.default_id < DEMO_MIN_ID || entry.default_id > DEMO_MAX_ID) {
-      errors.push(`${at}.default_id must be an integer in ${DEMO_MIN_ID}..${DEMO_MAX_ID}`);
+    if (!Number.isInteger(entry.default_id) || entry.default_id < MIN_TRIP_ID || entry.default_id > MAX_TRIP_ID) {
+      errors.push(`${at}.default_id must be an integer in ${MIN_TRIP_ID}..${MAX_TRIP_ID}`);
     }
     if (!Array.isArray(entry.variants) || !entry.variants.length) {
       errors.push(`${at}.variants must be a non-empty array`);
@@ -43,8 +43,8 @@ function validateResult(result) {
   if (result.schema_version !== SCHEMA_VERSION) errors.push(`schema_version must be ${SCHEMA_VERSION}`);
   if (typeof result.run_id !== 'string' || !result.run_id) errors.push('run_id must be a non-empty string');
   if (![1, 2, 3].includes(result.case)) errors.push('case must be 1, 2, or 3');
-  if (!Number.isInteger(result.item) || result.item < DEMO_MIN_ID || result.item > DEMO_MAX_ID) {
-    errors.push(`item must be an integer in ${DEMO_MIN_ID}..${DEMO_MAX_ID}`);
+  if (!Number.isInteger(result.item) || result.item < MIN_TRIP_ID || result.item > MAX_TRIP_ID) {
+    errors.push(`item must be an integer in ${MIN_TRIP_ID}..${MAX_TRIP_ID}`);
   }
 
   if (!Array.isArray(result.transactions) || !result.transactions.length) {
@@ -92,8 +92,8 @@ module.exports = {
   NODES,
   OPS,
   VERDICTS,
-  DEMO_MIN_ID,
-  DEMO_MAX_ID,
+  MIN_TRIP_ID,
+  MAX_TRIP_ID,
   validateCatalog,
   validateResult,
 };

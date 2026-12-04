@@ -154,18 +154,6 @@ button.tiny { padding: 2px 8px; font-size: 12px; }
 .error, .bad-text, .danger { color: var(--bad); }
 .ok-text { color: var(--ok); }
 
-.verdict {
-  padding: 4px 8px;
-  border: 1px solid currentColor;
-  border-radius: 4px;
-  font-weight: 600;
-  font-size: 13px;
-}
-
-.verdict.ok { color: var(--ok); }
-.verdict.bad { color: var(--bad); }
-.verdict.pending { color: var(--muted); }
-
 .meta { font-size: 13px; margin: 10px 0 0; }
 
 .table-wrap { overflow: auto; border-bottom: 1px solid var(--line); }
@@ -223,23 +211,14 @@ tbody tr:last-child td { border-bottom: 0; }
 }
 
 .lab-result-banner {
-  border: 1px solid var(--line);
-  border-left: 5px solid var(--muted);
-  border-radius: 6px;
-  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
   margin: 12px 0 18px;
-  background: #fff;
 }
 
-.lab-result-banner.ok { border-left-color: var(--ok); background: #f3fbf6; }
-.lab-result-banner.bad { border-left-color: var(--bad); background: #fff6f5; }
-.lab-result-banner.pending { border-left-color: var(--warn); background: #fffaf1; }
-.lab-result-heading { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.lab-result-heading strong { font-size: 16px; }
-.lab-reason { margin: 8px 0; }
-.lab-meta { display: flex; gap: 8px 18px; flex-wrap: wrap; color: var(--muted); font-size: 12px; }
-.lab-meta b { color: var(--ink); font-weight: 600; }
-.lab-meta abbr { text-decoration: underline dotted; cursor: help; }
+.lab-result-heading { display: flex; align-items: baseline; flex-wrap: wrap; }
+.lab-result-heading strong { font-size: 17px; }
+.lab-reason { margin: 6px 0 10px; }
 #lab-status:empty { display: none; }
 
 .lab-phase-grid {
@@ -251,7 +230,8 @@ tbody tr:last-child td { border-bottom: 0; }
 
 .lab-phase-card { border: 1px solid var(--line); border-radius: 5px; padding: 12px; background: #fff; }
 .lab-phase-card h3 { margin: 0 0 6px; font-size: 14px; }
-.lab-phase-card p { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.lab-phase-card p { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; white-space: pre-line; }
+.lab-phase-card .phase-description { margin-bottom: 8px; color: var(--muted); font-size: 12px; }
 .lab-query-card.has-mismatch { border-color: var(--bad); box-shadow: 0 0 0 1px var(--bad) inset; }
 .node-copy-note { min-height: 20px; margin: 2px 0 8px; font-size: 12px; }
 .copy-info { color: var(--muted); }

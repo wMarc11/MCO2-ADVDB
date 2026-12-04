@@ -9,9 +9,9 @@ const db = require('../db');
 const transport = require('./transport');
 const { HttpError } = require('./replication_helpers');
 const { clusterSummaryData } = require('./catalog_controller');
+const { wrap } = require('./controller_utils');
 
 const router = express.Router();
-const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
 const number = (value) => (value === null || value === undefined ? null : Number(value));
 
