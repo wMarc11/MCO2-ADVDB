@@ -126,33 +126,30 @@
       <div id="case-list" class="cases"><p class="muted">Loading cases...</p></div>
       <div id="lab-result-banner" class="lab-result-banner pending" aria-live="polite">
         <div class="lab-result-heading">
-          <strong id="lab-case-label">Pick a case to run</strong>
+          <strong id="lab-case-label"></strong>
         </div>
-        <p id="lab-reason" class="lab-reason">The result explanation will appear here.</p>
-        <div id="lab-status" class="status muted">Idle. Pick a case to run.</div>
+        <p id="lab-reason" class="lab-reason"></p>
+        <div id="lab-status" class="status muted"></div>
       </div>
 
       <div class="lab-query-grid" id="lab-query-results">
-        <article class="lab-query-card" data-node="hera"><h3>Hera</h3><p class="muted">SQL statement(s)</p><pre class="code lab-query-statement">No run yet.</pre><div class="node-copy-note muted"></div><h4>Comparison</h4><div class="table-wrap"><table><thead><tr><th>Field</th><th>Stored locally</th><th>Returned by read</th></tr></thead><tbody><tr><td colspan="3" class="muted">No run yet.</td></tr></tbody></table></div></article>
-        <article class="lab-query-card" data-node="artemis"><h3>Artemis</h3><p class="muted">SQL statement(s)</p><pre class="code lab-query-statement">No run yet.</pre><div class="node-copy-note muted"></div><h4>Comparison</h4><div class="table-wrap"><table><thead><tr><th>Field</th><th>Stored locally</th><th>Returned by read</th></tr></thead><tbody><tr><td colspan="3" class="muted">No run yet.</td></tr></tbody></table></div></article>
-        <article class="lab-query-card" data-node="athena"><h3>Athena</h3><p class="muted">SQL statement(s)</p><pre class="code lab-query-statement">No run yet.</pre><div class="node-copy-note muted"></div><h4>Comparison</h4><div class="table-wrap"><table><thead><tr><th>Field</th><th>Stored locally</th><th>Returned by read</th></tr></thead><tbody><tr><td colspan="3" class="muted">No run yet.</td></tr></tbody></table></div></article>
+        <article class="lab-query-card" data-node="hera"><h3>Hera</h3><p class="muted">SQL statement(s)</p><pre class="code lab-query-statement"></pre><div class="node-copy-note muted"></div><div class="table-wrap"><table><thead><tr><th>Field</th><th>Stored locally</th><th>Returned by read</th></tr></thead><tbody></tbody></table></div></article>
+        <article class="lab-query-card" data-node="artemis"><h3>Artemis</h3><p class="muted">SQL statement(s)</p><pre class="code lab-query-statement"></pre><div class="node-copy-note muted"></div><div class="table-wrap"><table><thead><tr><th>Field</th><th>Stored locally</th><th>Returned by read</th></tr></thead><tbody></tbody></table></div></article>
+        <article class="lab-query-card" data-node="athena"><h3>Athena</h3><p class="muted">SQL statement(s)</p><pre class="code lab-query-statement"></pre><div class="node-copy-note muted"></div><div class="table-wrap"><table><thead><tr><th>Field</th><th>Stored locally</th><th>Returned by read</th></tr></thead><tbody></tbody></table></div></article>
       </div>
 
       <div class="lab-phase-grid">
         <article class="lab-phase-card">
           <h3>Before</h3>
-          <p class="phase-description">The value stored before this test starts.</p>
-          <p id="lab-phase-before">-</p>
+          <p id="lab-phase-before"></p>
         </article>
         <article class="lab-phase-card">
           <h3>During</h3>
-          <p class="phase-description">The value seen mid-test and what each transaction did.</p>
-          <p id="lab-phase-during">-</p>
+          <p id="lab-phase-during"></p>
         </article>
         <article class="lab-phase-card">
           <h3>After</h3>
-          <p class="phase-description">The final stored value and which nodes should hold a copy.</p>
-          <p id="lab-phase-after">-</p>
+          <p id="lab-phase-after"></p>
         </article>
       </div>
 
@@ -165,8 +162,6 @@
       </div>
 
       <article class="case-card">
-        <h3>Manual inbound failure</h3>
-        <p>Block inbound replication for a node, make a transaction from a different node in the Records tab, then restore inbound traffic and replay pending notes.</p>
         <div class="row-actions">
           <label>Node to isolate
             <select id="rec-manual-node">
@@ -175,11 +170,11 @@
               <option value="athena">athena</option>
             </select>
           </label>
-          <button id="rec-block-inbound" class="ghost">Block inbound</button>
+          <button id="rec-block-inbound">Block inbound</button>
           <button id="rec-restore-replay">Restore inbound &amp; replay</button>
         </div>
-        <div id="rec-manual-status" class="status muted">Ready. Use a different node for the transaction while inbound traffic is blocked.</div>
-        <pre id="rec-manual-proof" class="code">Flush results will appear here.</pre>
+        <div id="rec-manual-status" class="status muted"></div>
+        <pre id="rec-manual-proof" class="code"></pre>
       </article>
     </section>
   </main>

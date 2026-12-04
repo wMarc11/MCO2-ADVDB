@@ -2,8 +2,8 @@
   --bg: #fff;
   --panel: #fff;
   --ink: #222;
-  --muted: #666;
-  --line: #ddd;
+  --muted: #191919;
+  --line: #777;
   --accent: #222;
   --ok: #1a7f37;
   --bad: #b42318;
@@ -118,12 +118,17 @@ main {
 
 input, select {
   padding: 6px 8px;
-  border: 1px solid #ccc;
+  border: 1px solid #888;
   border-radius: 4px;
   font: inherit;
   color: var(--ink);
   background: #fff;
   min-width: 0;
+}
+
+input::placeholder {
+  color: #191919;
+  opacity: 1;
 }
 
 .filters input[type="number"] { width: 130px; }
@@ -144,8 +149,8 @@ button {
 button:hover:not(:disabled) { opacity: .85; }
 button:disabled { opacity: .4; cursor: not-allowed; }
 
-button.ghost { background: #fff; color: var(--ink); border-color: #ccc; }
-button.danger { background: #fff; color: var(--bad); border-color: #ccc; }
+button.ghost { background: #fff; color: var(--ink); border-color: #888; }
+button.danger { background: #fff; color: var(--bad); border-color: #888; }
 button.tiny { padding: 2px 8px; font-size: 12px; }
 
 .status { margin: 8px 0 12px; }
@@ -175,7 +180,7 @@ th {
   top: 0;
 }
 
-tbody tr:hover { background: #f7f7f7; }
+tbody tr:hover { background: #e5e5e5; }
 tbody tr:last-child td { border-bottom: 0; }
 
 .pager { display: flex; gap: 12px; align-items: center; margin-top: 10px; }
@@ -239,7 +244,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .comparison-mismatch td { background: #fff0ee; color: var(--bad); font-weight: 600; }
 .result-selected { background: #163b70 !important; border-color: #163b70 !important; color: #fff !important; box-shadow: 0 0 0 2px rgba(37,99,235,.22); }
 
-.timeline-track { position: relative; width: 100%; min-width: 100px; height: 12px; background: #edf0f4; border-radius: 8px; overflow: hidden; }
+.timeline-track { position: relative; width: 100%; min-width: 100px; height: 12px; background: #c8c8c8; border-radius: 8px; overflow: hidden; }
 .timeline-bar { position: absolute; top: 0; height: 100%; min-width: 3px; border-radius: 8px; }
 .timeline-bar.write { background: #d97706; }
 .timeline-bar.read { background: var(--brand); }
@@ -270,7 +275,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .code {
   margin: 0;
   padding: 12px;
-  background: #f6f6f6;
+  background: #e5e5e5;
   color: var(--ink);
   border: 1px solid var(--line);
   border-radius: 4px;

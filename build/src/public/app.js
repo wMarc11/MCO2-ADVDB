@@ -323,7 +323,7 @@ async function runReport() {
     const sourceNote = data.fallback_from
       ? ` Hera is unavailable; report calculated from ${nodeLabel(data.served_by)} data.`
       : '';
-    setMsg('reports-msg', `Report ready.${sourceNote}`);
+    setMsg('reports-msg', sourceNote.trim());
   } catch (err) {
     setMsg('reports-msg', `Report failed: ${err.message}`, true);
   }
@@ -351,7 +351,6 @@ async function loadLab() {
     container.innerHTML = data.cases.map((entry) => `
       <article class="case-card">
         <h3>Case ${entry.case}${entry.title ? ` - ${esc(entry.title)}` : ''}</h3>
-        <p>${esc(entry.description)}</p>
         <div class="case-actions">
           ${entry.variants.map((variant) => `
             <button data-case="${entry.case}" data-variant="${esc(variant.id)}" data-id="${entry.default_id}" aria-pressed="false">${esc(variant.label)}</button>
@@ -369,10 +368,6 @@ async function loadLab() {
     $('case-list').innerHTML = `<p class="muted">Could not load the case catalog: ${esc(err.message)}</p>`;
   }
 
-  try {
-    const { result } = await api('/api/demo/last');
-    if (result) renderLab(result);
-  } catch (_) { /* no previous run */ }
 }
 
 async function runLab(button) {

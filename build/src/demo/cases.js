@@ -9,7 +9,7 @@ const catalog = [
     description: 'Two or more nodes read the same data item at the same time.',
     default_id: 9202,
     variants: [
-      { id: 'default', label: 'Run Case 1' },
+      { id: 'default', label: 'Read + Read' },
     ],
   },
   {
@@ -20,7 +20,6 @@ const catalog = [
     variants: [
       { id: 'write-update', label: 'Update + Read' },
       { id: 'write-delete', label: 'Delete + Read' },
-      { id: 'reverse-update', label: 'Shard updates + Read' },
     ],
   },
   {
@@ -164,11 +163,8 @@ async function case2(ctx) {
   const before = await ctx.ensureBase(ctx.id, ctx.BASE_AMOUNT);
   const owner = ctx.cfg.ownerOf(ctx.id);
 
-  // Normally Hera performs the write.
-  // In the reverse-update variant, the actual shard owner performs it instead.
-  const writer = ctx.variant === 'reverse-update'
-    ? owner
-    : 'hera';
+  // Hera performs the write while the other nodes read the same trip.
+  const writer = 'hera';
 
   // Every node except the writer will try to read the same trip.
   const readers = ctx.NODES.filter((node) => node !== writer);
@@ -920,7 +916,6 @@ const implementations = {
 
   '2:write-update': case2,
   '2:write-delete': case2,
-  '2:reverse-update': case2,
 
   '3:update-update': case3,
   '3:update-delete': case3,
