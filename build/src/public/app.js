@@ -2,10 +2,8 @@
 // cluster fan-out, so there is no CORS and no node selection in the UI.
 const $ = (id) => document.getElementById(id);
 const NODES = ['hera', 'artemis', 'athena'];
-const ROLE = { hera: 'central (full copy)', artemis: 'shard (even ids)', athena: 'shard (odd ids)' };
 
-let clusterFlags = {};
-let labResult = null;
+let labCatalog = [];
 const records = {
   limit: 25,
   offset: 0,
@@ -60,52 +58,6 @@ function verdictClass(verdict) {
   return 'pending';
 }
 
-function renderChecks(container, checks) {
-  if (!checks || !checks.length) {
-    container.innerHTML = '<span class="muted">No checks.</span>';
-    return;
-  }
-  container.innerHTML = checks.map((item) => `
-    <div class="check ${item.pass ? 'pass' : 'fail'}">
-      <span class="check-mark">${item.pass ? 'PASS' : 'FAIL'}</span>
-      <div>
-        <div>${esc(item.name)}</div>
-        <div class="muted small">${esc(item.detail)}</div>
-      </div>
-    </div>`).join('');
-}
-
-function renderNodeCards(container, snapshots) {
-  const snap = snapshots || {};
-  NODES.forEach((node) => {
-    let card = container.querySelector(`.node-card[data-node="${node}"]`);
-    if (!card) {
-      card = document.createElement('article');
-      card.className = 'node-card';
-      card.dataset.node = node;
-      card.innerHTML = `<h3>${node}</h3><div class="node-body muted">No data</div>`;
-      container.appendChild(card);
-    }
-    const body = card.querySelector('.node-body');
-    const entry = snap[node];
-    if (!entry) {
-      body.innerHTML = '<span class="muted">No data</span>';
-      return;
-    }
-    const local = entry.local || {};
-    const read = entry.read || {};
-    const deleted = Number(local.is_deleted) === 1;
-    body.innerHTML = `
-      <div class="kv"><span>local status</span><b>${fmt(local.status)}</b></div>
-      <div class="kv"><span>value</span><b class="${deleted ? 'danger' : ''}">${deleted ? 'deleted/tombstone' : fmt(local.value)}</b></div>
-      <div class="kv"><span>last_modified</span><b>${fmt(local.last_modified)}</b></div>
-      <div class="kv"><span>last_origin</span><b>${fmt(local.last_origin)}</b></div>
-      <div class="kv"><span>is_deleted</span><b>${fmt(local.is_deleted)}</b></div>
-      <div class="kv"><span>read served_by</span><b>${fmt(read.served_by)}</b></div>
-      <div class="kv"><span>read value</span><b>${fmt(read.value)}</b></div>`;
-  });
-}
-
 // --------------------------------------------------------------------- tabs
 
 function showTab(name) {
@@ -115,7 +67,6 @@ function showTab(name) {
   document.querySelectorAll('.tab-panel').forEach((panel) => {
     panel.classList.toggle('active', panel.id === `panel-${name}`);
   });
-  if (name === 'cluster') loadCluster();
 }
 
 document.querySelectorAll('.tab').forEach((tab) => {
@@ -296,13 +247,6 @@ $('reset-filters').addEventListener('click', () => {
   loadRecords(true);
 });
 
-$('new-record').addEventListener('click', () => {
-  fillEditor(null);
-  $('record-form').reset();
-  $('editor-msg').textContent = '';
-  $('r-id').disabled = false;
-});
-
 $('editor-cancel').addEventListener('click', () => {
   $('record-form').reset();
   fillEditor(null);
@@ -378,133 +322,12 @@ $('report-form').addEventListener('submit', (event) => {
 
 $('report-select').addEventListener('change', updateReportDescription);
 
-// ------------------------------------------------------------------ cluster
-
-function renderClusterSummary(summary) {
-  const verdict = summary.verdict || 'UNKNOWN';
-  const banner = $('cluster-verdict');
-  banner.textContent = verdict;
-  banner.className = `verdict ${verdictClass(verdict)}`;
-  $('cluster-generated').textContent = `as seen from ${summary.node} at ${summary.generated_at}`;
-
-  const container = $('cluster-nodes');
-  container.innerHTML = '';
-  Object.entries(summary.nodes).forEach(([node, stats]) => {
-    const card = document.createElement('article');
-    card.className = 'node-card';
-    card.dataset.node = node;
-    const body = stats.reached
-      ? `
-        <div class="kv"><span>live rows</span><b>${fmt(stats.live_rows)}</b></div>
-        <div class="kv"><span>deleted rows</span><b>${fmt(stats.deleted_rows)}</b></div>
-        <div class="kv"><span>even ids</span><b>${fmt(stats.live_even)}</b></div>
-        <div class="kv"><span>odd ids</span><b>${fmt(stats.live_odd)}</b></div>
-        <div class="kv"><span>live total</span><b>${fmt(stats.live_total)}</b></div>`
-      : `<div class="danger">unreachable: ${esc(stats.error || 'no route')}</div>`;
-    card.innerHTML = `<h3>${node} <span class="muted small">${esc(ROLE[node] || '')}</span></h3><div>${body}</div>`;
-    container.appendChild(card);
-  });
-
-  renderChecks($('cluster-checks'), summary.checks);
-}
-
-function renderClusterFlags(flags) {
-  clusterFlags = flags.nodes || {};
-  $('cluster-flags').innerHTML = NODES.map((node) => {
-    const entry = clusterFlags[node] || {};
-    if (!entry.reached) {
-      return `<tr><td>${node}</td><td colspan="3" class="danger">unreachable: ${esc(entry.error || '')}</td></tr>`;
-    }
-    const inbound = Boolean(entry.block_inbound);
-    const outbound = Boolean(entry.block_outbound);
-    return `<tr>
-      <td>${node}</td>
-      <td class="${inbound ? 'danger' : 'ok-text'}">${inbound ? 'blocked' : 'open'}</td>
-      <td class="${outbound ? 'danger' : 'ok-text'}">${outbound ? 'blocked' : 'open'}</td>
-      <td>
-        <button class="tiny ghost" data-flag="${node}" data-name="block_inbound" data-value="${!inbound}">${inbound ? 'Unblock' : 'Block'} inbound</button>
-        <button class="tiny ghost" data-flag="${node}" data-name="block_outbound" data-value="${!outbound}">${outbound ? 'Unblock' : 'Block'} outbound</button>
-      </td>
-    </tr>`;
-  }).join('');
-}
-
-function renderClusterOutbox(data) {
-  $('pending-total').textContent = `(${data.pending_total} pending)`;
-  $('cluster-outbox').innerHTML = NODES.map((node) => {
-    const entry = data.nodes[node] || {};
-    if (!entry.reached) {
-      return `<div><h4>${node}</h4><p class="danger">unreachable: ${esc(entry.error || '')}</p></div>`;
-    }
-    const rows = entry.rows || [];
-    const body = rows.length
-      ? `<div class="table-wrap"><table>
-          <thead><tr><th>Note</th><th>Op</th><th>Trip</th><th>Target</th><th>Status</th><th>Attempts</th></tr></thead>
-          <tbody>${rows.map((row) => `<tr>
-            <td>${esc(row.note_id)}</td>
-            <td>${esc(row.operation)}</td>
-            <td>${esc(row.trip_id)}</td>
-            <td>${esc(row.target_node)}</td>
-            <td class="${row.status === 'PENDING' ? 'bad-text' : 'ok-text'}">${esc(row.status)}</td>
-            <td>${esc(row.attempts)}</td>
-          </tr>`).join('')}</tbody>
-        </table></div>`
-      : '<p class="muted">No notes.</p>';
-    return `<div><h4>${node} <span class="muted small">(${entry.pending} pending)</span></h4>${body}</div>`;
-  }).join('');
-}
-
-async function loadCluster() {
-  setMsg('cluster-msg', 'Loading cluster state...');
-  try {
-    const [summary, flags, outbox] = await Promise.all([
-      api('/api/cluster/summary'),
-      api('/api/cluster/flags'),
-      api('/api/cluster/outbox?status=ALL&limit=8'),
-    ]);
-    renderClusterSummary(summary);
-    renderClusterFlags(flags);
-    renderClusterOutbox(outbox);
-    setMsg('cluster-msg', 'Cluster state loaded.');
-  } catch (err) {
-    setMsg('cluster-msg', `Could not load cluster state: ${err.message}`, true);
-  }
-}
-
-$('cluster-refresh').addEventListener('click', loadCluster);
-
-$('cluster-flush').addEventListener('click', async () => {
-  setMsg('cluster-msg', 'Flushing outboxes...');
-  try {
-    const result = await postJson('/api/cluster/flush', {});
-    const delivered = Object.values(result.results || {})
-      .reduce((sum, item) => sum + (Number(item.delivered) || 0), 0);
-    setMsg('cluster-msg', `Flush complete: ${delivered} note(s) delivered.`);
-    await loadCluster();
-  } catch (err) {
-    setMsg('cluster-msg', `Flush failed: ${err.message}`, true);
-  }
-});
-
-$('cluster-flags').addEventListener('click', async (event) => {
-  const button = event.target.closest('[data-flag]');
-  if (!button) return;
-  const node = button.dataset.flag;
-  const name = button.dataset.name;
-  const value = button.dataset.value === 'true';
-  try {
-    await postJson('/api/cluster/flags', { node, [name]: value });
-    await loadCluster();
-  } catch (err) {
-    setMsg('cluster-msg', `Could not update ${node}: ${err.message}`, true);
-  }
-});
-
 // ---------------------------------------------------------------------- lab
 
 async function loadLab() {
   try {
     const data = await api('/api/demo/cases');
+    labCatalog = data.cases || [];
     const container = $('case-list');
     if (!data.available || !(data.cases || []).length) {
       container.innerHTML = '<p class="muted">No scenarios installed on this node yet. The lab will list them once <code>src/demo/cases.js</code> is deployed.</p>';
@@ -517,7 +340,7 @@ async function loadLab() {
         <p>${esc(entry.description)}</p>
         <div class="case-actions">
           ${entry.variants.map((variant) => `
-            <button data-case="${entry.case}" data-variant="${esc(variant.id)}" data-id="${entry.default_id}">${esc(variant.label)}</button>
+            <button data-case="${entry.case}" data-variant="${esc(variant.id)}" data-id="${entry.default_id}" aria-pressed="false">${esc(variant.label)}</button>
           `).join('')}
         </div>
       </article>`).join('');
@@ -542,87 +365,299 @@ async function runLab(button) {
   const caseNo = Number(button.dataset.case);
   const variant = button.dataset.variant;
   const id = Number($('lab-id').value || button.dataset.id);
+  const isolation = $('lab-isolation').value;
 
   if (!Number.isInteger(id) || id < 9200 || id > 9299) {
-    setMsg('lab-status', 'Demo trip id must be between 9200 and 9299.', true);
+    setMsg('lab-status', 'Trip ID is invalid. Enter a whole number from 9200 to 9299.', true);
+    $('lab-id').focus();
     return;
   }
 
-  document.querySelectorAll('#case-list button[data-case]').forEach((item) => { item.disabled = true; });
-  setMsg('lab-status', `Running case ${caseNo} (${variant})...`);
+  const runButtons = document.querySelectorAll('#case-list button[data-case]');
+  runButtons.forEach((item) => { item.disabled = true; });
+  $('lab-id').disabled = true;
+  $('lab-isolation').disabled = true;
+  setMsg('lab-status', `Running ${caseLabel(caseNo, variant)} on trip ${id} with ${isolation}...`);
   try {
-    const result = await postJson('/api/demo/run', { case: caseNo, variant, id });
+    const result = await postJson('/api/demo/run', { case: caseNo, variant, id, isolation });
     renderLab(result);
-    setMsg('lab-status', `Finished ${result.run_id} - ${result.consistency.verdict}`);
+    $('lab-status').textContent = '';
   } catch (err) {
-    setMsg('lab-status', err.status === 501 ? err.message : `Run failed: ${err.message}`, true);
+    setMsg('lab-status', labRunErrorMessage(err), true);
   } finally {
-    document.querySelectorAll('#case-list button[data-case]').forEach((item) => { item.disabled = false; });
+    runButtons.forEach((item) => { item.disabled = false; });
+    $('lab-id').disabled = false;
+    $('lab-isolation').disabled = false;
   }
 }
 
-function renderLab(result) {
-  labResult = result;
-  $('lab-download').disabled = !result;
+function caseLabel(caseNo, variant) {
+  const entry = labCatalog.find((item) => Number(item.case) === Number(caseNo));
+  const chosen = entry?.variants?.find((item) => item.id === variant);
+  const title = chosen?.label && !/^run case/i.test(chosen.label)
+    ? chosen.label
+    : entry?.title || `Case ${caseNo}`;
+  return `Case ${caseNo}: ${title}`;
+}
 
-  const verdict = result.consistency?.verdict || 'NO RUN';
+function labRunErrorMessage(err) {
+  const message = String(err?.message || 'Unknown error');
+  if (err?.status === 504 || /timed? ?out|timeout/i.test(message)) {
+    return `The concurrency run timed out. ${message}`;
+  }
+  if (err?.status === 503 || /unreachable|ECONNREFUSED|no route|fetch failed/i.test(message)) {
+    return `A cluster node was unreachable, so the run could not finish. ${message}`;
+  }
+  if (err?.status === 409) return `Another concurrency run is already active. ${message}`;
+  if (err?.status === 501) return message;
+  return `The concurrency run failed. ${message}`;
+}
+
+function renderLab(result) {
+  const summary = summarizeLabResult(result);
+
+  const verdict = summary.verdict;
   const banner = $('lab-verdict');
   banner.textContent = verdict;
   banner.className = `verdict ${verdictClass(verdict)}`;
+  $('lab-result-banner').className = `lab-result-banner ${verdictClass(verdict)}`;
+  $('lab-case-label').textContent = caseLabel(result.case, result.variant);
+  $('lab-reason').textContent = summary.reason;
+  $('lab-meta-run').textContent = fmt(result.run_id);
+  $('lab-meta-item').textContent = fmt(result.item);
+  $('lab-meta-isolation').textContent = fmt(result.isolation);
+  if (result.isolation) $('lab-isolation').value = result.isolation;
+  $('lab-meta-duration').textContent = `${fmt(result.duration_ms)} ms`;
+  $('lab-meta-convergence').textContent = `${fmt(result.convergence_ms)} ms`;
+  $('lab-meta-node').textContent = fmt(result.node);
 
-  $('lab-meta').textContent =
-    `run=${fmt(result.run_id)} | case=${fmt(result.case)} ${fmt(result.variant)} | item=${fmt(result.item)} | ` +
-    `duration=${fmt(result.duration_ms)} ms | convergence=${fmt(result.convergence_ms)} ms | node=${fmt(result.node)}`;
-
-  renderNodeCards($('lab-nodes'), result.snapshots?.after || result.snapshots?.before || {});
-
-  const transactions = result.transactions || [];
-  $('lab-tx').innerHTML = transactions.length
-    ? transactions.map((tx) => {
-      const value = tx.op === 'read' ? tx.value : tx.after;
-      const note = tx.note_id ? `${fmt(tx.target)}#${tx.note_id}` : fmt(tx.error);
-      const ok = tx.status >= 200 && tx.status < 300;
-      return `<tr>
-        <td>${fmt(tx.tx)}</td>
-        <td>${fmt(tx.node)}</td>
-        <td>${fmt(tx.op)}</td>
-        <td class="${ok ? 'ok-text' : 'bad-text'}">${fmt(tx.status)}</td>
-        <td>${fmt(tx.served_by || tx.handled_by || tx.forwarded_from)}</td>
-        <td>${fmt(tx.before)}</td>
-        <td>${fmt(value)}</td>
-        <td>${fmt(tx.last_modified)}</td>
-        <td>${fmt(tx.last_origin)}</td>
-        <td>${fmt(tx.started_ms)}</td>
-        <td>${fmt(tx.ended_ms)}</td>
-        <td>${note}</td>
-      </tr>`;
-    }).join('')
-    : '<tr><td colspan="12" class="muted">No transactions recorded.</td></tr>';
-
-  renderChecks($('lab-checks'), result.consistency?.checks || []);
-
-  const notes = result.notes || [];
-  $('lab-notes').innerHTML = notes.length
-    ? notes.map((note) => `<li>${esc(note)}</li>`).join('')
-    : '<li class="muted">No notes.</li>';
-
-  $('lab-snapshots').textContent = JSON.stringify(result.snapshots || {}, null, 2);
-  $('lab-replication').textContent = JSON.stringify({
-    expected_winner: result.expected_winner,
-    during_disagreed: result.during_disagreed,
-    outbox: result.replication,
-  }, null, 2);
+  renderLabNodeResults(result);
+  renderLabPhases(result);
+  highlightLabResultButton(result);
 }
 
-$('lab-download').addEventListener('click', () => {
-  if (!labResult) return;
-  const blob = new Blob([JSON.stringify(labResult, null, 2)], { type: 'application/json' });
-  const anchor = document.createElement('a');
-  anchor.href = URL.createObjectURL(blob);
-  anchor.download = `${labResult.run_id || 'demo-result'}.json`;
-  anchor.click();
-  URL.revokeObjectURL(anchor.href);
-});
+function ownerForTrip(id) {
+  return Math.abs(Number(id)) % 2 === 0 ? 'artemis' : 'athena';
+}
+
+function sameRowValue(left, right) {
+  if (left === null || left === undefined || right === null || right === undefined) return left === right;
+  const leftNumber = Number(left);
+  const rightNumber = Number(right);
+  if (Number.isFinite(leftNumber) && Number.isFinite(rightNumber)) return leftNumber === rightNumber;
+  return String(left) === String(right);
+}
+
+function summarizeLabResult(result) {
+  const id = Number(result.item);
+  const owner = ownerForTrip(id);
+  const expectedHolders = ['hera', owner];
+  const after = result.snapshots?.after;
+  const missing = [];
+  const unavailable = [];
+  const mismatches = [];
+
+  if (!after) unavailable.push('The final node snapshots are missing.');
+  for (const node of expectedHolders) {
+    const local = after?.[node]?.local;
+    if (!local) unavailable.push(`Could not confirm the local row on ${node}.`);
+    else if (Number(local.status) === 404) missing.push(`${node} should store trip ${id}, but its local row is missing.`);
+    else if (Number(local.status) !== 200) unavailable.push(`${node} local status was ${local.status}.`);
+  }
+
+  const holderRows = expectedHolders
+    .map((node) => ({ node, local: after?.[node]?.local }))
+    .filter((entry) => Number(entry.local?.status) === 200);
+  if (holderRows.length === expectedHolders.length) {
+    const baseline = holderRows[0].local;
+    for (const entry of holderRows.slice(1)) {
+      for (const key of ['value', 'last_modified', 'last_origin', 'is_deleted']) {
+        if (!sameRowValue(baseline[key], entry.local[key])) {
+          mismatches.push(`${entry.node} and ${holderRows[0].node} disagree on ${key === 'value' ? 'total_amount' : key}.`);
+        }
+      }
+    }
+  }
+
+  for (const node of NODES) {
+    const snapshot = after?.[node];
+    if (!snapshot) continue;
+    const local = snapshot.local || {};
+    const read = snapshot.read || {};
+    const shouldStore = node === 'hera' || node === owner;
+    if (!shouldStore && Number(local.status) === 200) {
+      mismatches.push(`${node} has a local copy, but this trip belongs on ${owner}.`);
+    }
+    if (shouldStore && Number(local.status) === 200) {
+      if (Number(read.status) === 200) {
+        for (const [localKey, readKey, label] of [
+          ['value', 'value', 'total_amount'],
+          ['last_modified', 'last_modified', 'last_modified'],
+          ['last_origin', 'last_origin', 'last_origin'],
+          ['is_deleted', 'is_deleted', 'is_deleted'],
+        ]) {
+          if (!sameRowValue(local[localKey], read[readKey])) mismatches.push(`${node}'s local row and read result disagree on ${label}.`);
+        }
+      } else if (!(Number(local.is_deleted) === 1 && Number(read.status) === 404)) {
+        if (Number(read.status) >= 500 || Number(read.status) === 0) unavailable.push(`${node}'s read returned HTTP ${read.status}.`);
+        else mismatches.push(`${node} has a local row, but its read returned HTTP ${read.status}.`);
+      }
+    }
+  }
+
+  const failedCheck = (result.consistency?.checks || []).find((item) => !item.pass);
+  let verdict;
+  if (result.consistency?.verdict === 'INCONSISTENT' || missing.length || mismatches.length) verdict = 'INCONSISTENT';
+  else if (result.consistency?.verdict === 'UNKNOWN' || unavailable.length) verdict = 'UNKNOWN';
+  else verdict = result.consistency?.verdict || 'UNKNOWN';
+
+  let reason;
+  if (missing.length) reason = missing[0];
+  else if (mismatches.length) reason = mismatches[0];
+  else if (unavailable.length) reason = unavailable[0];
+  else if (verdict === 'INCONSISTENT' && failedCheck) reason = `${failedCheck.name} failed: ${failedCheck.detail}`;
+  else if (verdict === 'CONSISTENT') reason = `All nodes holding trip ${id} have the same total_amount and last_modified.`;
+  else reason = failedCheck ? `${failedCheck.name}: ${failedCheck.detail}` : 'The lab could not confirm that all required copies agree.';
+
+  return { verdict, reason, owner, expected_holders: expectedHolders, missing, unavailable, mismatches };
+}
+
+function formatTimestamp(value) {
+  if (value === null || value === undefined || value === '') return '-';
+  const time = Number(value);
+  if (!Number.isFinite(time)) return fmt(value);
+  const date = new Date(time);
+  return Number.isNaN(date.getTime()) ? fmt(value) : date.toLocaleString();
+}
+
+function localRowSummary(local) {
+  if (Number(local?.status) !== 200) return `Unavailable (HTTP ${fmt(local?.status)})`;
+  if (Number(local.is_deleted) === 1) return `Deleted tombstone (total_amount=${fmt(local.value)})`;
+  return `total_amount=${fmt(local.value)}`;
+}
+
+function renderLabPhases(result) {
+  const owner = ownerForTrip(result.item);
+  const before = result.snapshots?.before?.[owner]?.local || result.snapshots?.before?.hera?.local;
+  const during = result.snapshots?.during?.[owner]?.local || result.snapshots?.during?.hera?.local;
+  const after = result.snapshots?.after?.[owner]?.local || result.snapshots?.after?.hera?.local;
+  $('lab-phase-before').textContent = localRowSummary(before);
+
+  const events = (result.transactions || []).map((tx) => {
+    if (tx.op === 'read') {
+      return `${tx.tx} read ${tx.status === 200 ? `total_amount=${fmt(tx.value)}` : `HTTP ${tx.status}`}`;
+    }
+    if (tx.op === 'delete') return `${tx.tx} requested delete (tombstone)`;
+    if (tx.operation_kind === 'increment') {
+      return `${tx.tx} ${tx.status === 409 ? 'attempted' : 'added'} ${fmt(tx.requested_change)} (total_amount=${fmt(tx.requested_value ?? tx.after)})${tx.status === 409 ? '; version conflict' : ''}`;
+    }
+    return `${tx.tx} requested total_amount=${fmt(tx.requested_value ?? tx.after)}`;
+  });
+  const duringValue = localRowSummary(during);
+  $('lab-phase-during').textContent = `${duringValue}${events.length ? `; ${events.join('; ')}` : '; no transactions recorded'}`;
+  $('lab-phase-after').textContent = `${localRowSummary(after)}; ${owner} and Hera are the expected holders.`;
+}
+
+function highlightLabResultButton(result) {
+  const buttons = document.querySelectorAll('#case-list button[data-case]');
+  buttons.forEach((button) => {
+    const selected = Number(button.dataset.case) === Number(result.case) && button.dataset.variant === result.variant;
+    button.classList.toggle('result-selected', selected);
+    button.setAttribute('aria-pressed', String(selected));
+  });
+}
+
+function renderLabNodeResults(result) {
+  const snapshots = result.snapshots?.after || result.snapshots?.before || {};
+  const owner = ownerForTrip(result.item);
+  const expectedHolders = ['hera', owner];
+  const holderLocals = expectedHolders
+    .map((node) => ({ node, local: snapshots[node]?.local }))
+    .filter((entry) => Number(entry.local?.status) === 200);
+  const reference = holderLocals[0]?.local;
+  const globalDiffs = new Map(expectedHolders.map((node) => [node, new Set()]));
+  if (reference) {
+    for (const entry of holderLocals.slice(1)) {
+      for (const [key, label] of [['value', 'total_amount'], ['last_modified', 'last_modified'], ['last_origin', 'last_origin'], ['is_deleted', 'is_deleted']]) {
+        if (!sameRowValue(reference[key], entry.local[key])) globalDiffs.get(entry.node).add(label);
+      }
+    }
+  }
+  NODES.forEach((node) => {
+    const card = document.querySelector(`#lab-query-results [data-node="${node}"]`);
+    const snapshot = snapshots[node] || {};
+    const local = snapshot.local || {};
+    const read = snapshot.read || {};
+    const shouldStore = node === 'hera' || node === owner;
+    const localMissing = shouldStore && Number(local.status) === 404;
+    const localPresent = Number(local.status) === 200;
+    const unexpectedReadMissing = shouldStore && localPresent && Number(read.status) === 404 && Number(local.is_deleted) !== 1;
+    const localReadDiff = shouldStore && localPresent && Number(read.status) === 200 && (
+      !sameRowValue(local.value, read.value)
+      || !sameRowValue(local.last_modified, read.last_modified)
+      || !sameRowValue(local.last_origin, read.last_origin)
+      || !sameRowValue(local.is_deleted, read.is_deleted)
+    );
+    const unexpectedCopy = !shouldStore && localPresent;
+    const cardMismatch = localMissing || localReadDiff || unexpectedCopy || unexpectedReadMissing || globalDiffs.get(node)?.size > 0;
+    card.classList.toggle('has-mismatch', cardMismatch);
+    const copyNote = card.querySelector('.node-copy-note');
+    if (!shouldStore && Number(local.status) === 404) {
+      copyNote.textContent = `Not stored here, read forwarded to ${read.served_by || owner}.`;
+      copyNote.className = 'node-copy-note copy-info';
+    } else if (localMissing) {
+      copyNote.textContent = 'This node should hold a local copy, but the row is missing.';
+      copyNote.className = 'node-copy-note copy-mismatch';
+    } else if (unexpectedCopy) {
+      copyNote.textContent = `Unexpected local copy; trip ${result.item} belongs on ${owner}.`;
+      copyNote.className = 'node-copy-note copy-mismatch';
+    } else if (localReadDiff || globalDiffs.get(node)?.size) {
+      copyNote.textContent = 'Stored values do not match the value returned by this node’s read.';
+      copyNote.className = 'node-copy-note copy-mismatch';
+    } else if (unexpectedReadMissing) {
+      copyNote.textContent = 'This node has the row locally, but its read returned not found.';
+      copyNote.className = 'node-copy-note copy-mismatch';
+    } else {
+      copyNote.textContent = shouldStore ? 'Expected local holder.' : 'No local copy expected.';
+      copyNote.className = 'node-copy-note muted';
+    }
+    const statements = (result.transactions || [])
+      .filter((tx) => tx.node === node)
+      .map((tx) => {
+        const executor = tx.op === 'read' ? tx.served_by : tx.handled_by;
+        const executionNote = executor && executor !== node ? `; handled by ${executor}` : '';
+        const parameters = tx.sql_parameters
+          ? `\n-- parameters: ${JSON.stringify(tx.sql_parameters)}`
+          : '';
+        return `-- ${tx.tx}: ${tx.op} (HTTP ${tx.status}${executionNote})\n${tx.sql_statement || '-- No row SQL was executed.'}${parameters}`;
+      });
+    const fields = [
+      { name: 'total_amount', local: 'value', remote: 'value', compare: 'total_amount' },
+      { name: 'last_modified', local: 'last_modified', remote: 'last_modified', timestamp: true, compare: 'last_modified' },
+      { name: 'last_origin', local: 'last_origin', remote: 'last_origin', compare: 'last_origin' },
+      { name: 'is_deleted', local: 'is_deleted', remote: 'is_deleted', compare: 'is_deleted' },
+    ];
+    card.querySelector('.lab-query-statement').textContent =
+      statements.length ? statements.join('\n\n') : 'No transaction issued on this node for this case.';
+    card.querySelector('tbody').innerHTML = fields.map((field) => {
+      const storedRaw = field.stored !== undefined ? field.stored : local[field.local];
+      const readRaw = field.returned !== undefined ? field.returned : read[field.remote];
+      const stored = field.timestamp ? formatTimestamp(storedRaw) : fmt(storedRaw);
+      const returned = field.timestamp ? formatTimestamp(readRaw) : fmt(readRaw);
+      let mismatch = Boolean(field.mismatch);
+      if (field.compare && globalDiffs.get(node)?.has(field.compare)) mismatch = true;
+      if (field.local && shouldStore && localPresent && Number(read.status) === 200) {
+        mismatch = mismatch || !sameRowValue(storedRaw, readRaw);
+      }
+      if (field.name === 'total_amount' && !shouldStore && Number(local.status) === 404) mismatch = false;
+      return `<tr class="${mismatch ? 'comparison-mismatch' : ''}">
+        <td>${esc(field.name)}</td>
+        <td>${field.timestamp && storedRaw !== null && storedRaw !== undefined ? `<span title="${esc(storedRaw)}">${esc(stored)}</span>` : esc(stored)}</td>
+        <td>${field.timestamp && readRaw !== null && readRaw !== undefined ? `<span title="${esc(readRaw)}">${esc(returned)}</span>` : esc(returned)}</td>
+      </tr>`;
+    }).join('');
+  });
+}
 
 // ------------------------------------------------ manual inbound failure
 

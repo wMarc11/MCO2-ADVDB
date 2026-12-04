@@ -86,6 +86,7 @@ function readView(res) {
     forwarded_from: res.data.forwarded_from || null,
     value: row ? Number(row.total_amount) : null,
     last_modified: row ? Number(row.last_modified) : null,
+    last_origin: row ? row.last_origin ?? null : null,
     is_deleted: row ? Number(row.is_deleted) : 0,
   };
 }
@@ -269,6 +270,7 @@ function readTx(tx, node, started, ended, res) {
     forwarded_from: view.forwarded_from ?? null,
     value: view.value ?? null,
     last_modified: view.last_modified ?? null,
+    last_origin: view.last_origin ?? null,
     is_deleted: view.is_deleted ?? null,
     error: view.error,
   };

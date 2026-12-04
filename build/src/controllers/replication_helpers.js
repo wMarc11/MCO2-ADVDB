@@ -326,8 +326,7 @@ async function writeLocal(op, tripId, input = {}, { isolation, expectedLastModif
 
     // The row may already exist as a soft-deleted tombstone. Upsert keeps the
     // insert path idempotent while still allowing re-insert after a delete.
-    await conn.query(
-      `INSERT INTO trips (trip_id, vendor_name, tpep_pickup_datetime, tpep_dropoff_datetime,
+    const sqlStatement = `INSERT INTO trips (trip_id, vendor_name, tpep_pickup_datetime, tpep_dropoff_datetime,
                           trip_distance, total_amount, last_modified, last_origin, is_deleted)
        VALUES (?,?,?,?,?,?,?,?,?)
        ON DUPLICATE KEY UPDATE
@@ -338,12 +337,12 @@ async function writeLocal(op, tripId, input = {}, { isolation, expectedLastModif
          total_amount = VALUES(total_amount),
          last_modified = VALUES(last_modified),
          last_origin = VALUES(last_origin),
-         is_deleted = VALUES(is_deleted)`,
-      [
-        id, row.vendor_name, row.tpep_pickup_datetime, row.tpep_dropoff_datetime,
-        row.trip_distance, row.total_amount, row.last_modified, row.last_origin, row.is_deleted,
-      ]
-    );
+         is_deleted = VALUES(is_deleted)`;
+    const sqlParameters = [
+      id, row.vendor_name, row.tpep_pickup_datetime, row.tpep_dropoff_datetime,
+      row.trip_distance, row.total_amount, row.last_modified, row.last_origin, row.is_deleted,
+    ];
+    await conn.query(sqlStatement, sqlParameters);
 
     const target = targetFor(id);
     const [result] = await conn.query(
@@ -351,7 +350,7 @@ async function writeLocal(op, tripId, input = {}, { isolation, expectedLastModif
       [cfg.nodeId, op, id, JSON.stringify(row), target]
     );
 
-    return { row, note_id: result.insertId, target };
+    return { row, note_id: result.insertId, target, sql_statement: sqlStatement, sql_parameters: sqlParameters };
   }, { isolation });
 }
 

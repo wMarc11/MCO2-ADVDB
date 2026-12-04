@@ -34,7 +34,7 @@ const catalog = [
     description: 'Two or more nodes update or delete the same item at the same time.',
     default_id: 9206,
     variants: [
-      { id: 'update-update', label: 'Update + Update' },
+      { id: 'update-update', label: 'Add + Add' },
       { id: 'update-delete', label: 'Update + Delete' },
       { id: 'delete-delete', label: 'Delete + Delete' },
     ],
@@ -92,13 +92,17 @@ async function case1(ctx) {
     const response = await ctx.get(node, ctx.readPath(ctx.id, ctx.isolation));
 
     // Record the read request along with its execution time and result.
-    return ctx.readTx(
-      `R${index + 1}`,
-      node,
-      started,
-      clock(),
-      response,
-    );
+    return {
+      ...ctx.readTx(
+        `R${index + 1}`,
+        node,
+        started,
+        clock(),
+        response,
+      ),
+      sql_statement: response.data?.sql_statement || 'SELECT * FROM trips WHERE trip_id = ?',
+      sql_parameters: response.data?.sql_parameters || [ctx.id],
+    };
   })());
 
   // Release all waiting nodes so they can perform their reads.
@@ -210,15 +214,20 @@ async function case2(ctx) {
         { total_amount: amount, isolation: ctx.isolation },
       );
 
-    return ctx.writeTx(
-      'W1',
-      writer,
-      op,
-      started,
-      clock(),
-      writeRes,
-      ctx.BASE_AMOUNT,
-    );
+    return {
+      ...ctx.writeTx(
+        'W1',
+        writer,
+        op,
+        started,
+        clock(),
+        writeRes,
+        ctx.BASE_AMOUNT,
+      ),
+      sql_statement: writeRes.data?.sql_statement || null,
+      sql_parameters: writeRes.data?.sql_parameters || null,
+      requested_value: op === 'delete' ? 'delete (tombstone)' : amount,
+    };
   })();
 
   // The other nodes read the same item while the writer is working.
@@ -232,13 +241,17 @@ async function case2(ctx) {
     const started = clock();
     const response = await ctx.get(node, ctx.readPath(ctx.id, ctx.isolation));
 
-    return ctx.readTx(
-      `R${index + 1}`,
-      node,
-      started,
-      clock(),
-      response,
-    );
+    return {
+      ...ctx.readTx(
+        `R${index + 1}`,
+        node,
+        started,
+        clock(),
+        response,
+      ),
+      sql_statement: response.data?.sql_statement || 'SELECT * FROM trips WHERE trip_id = ?',
+      sql_parameters: response.data?.sql_parameters || [ctx.id],
+    };
   })());
 
   // Start the writer and readers together.
@@ -257,13 +270,17 @@ async function case2(ctx) {
     const response = await ctx.get(writer, ctx.readPath(ctx.id, ctx.isolation));
 
     transactions.push(
-      ctx.readTx(
-        `R${readers.length + 1}`,
-        writer,
-        started,
-        clock(),
-        response,
-      ),
+      {
+        ...ctx.readTx(
+          `R${readers.length + 1}`,
+          writer,
+          started,
+          clock(),
+          response,
+        ),
+        sql_statement: response.data?.sql_statement || 'SELECT * FROM trips WHERE trip_id = ?',
+        sql_parameters: response.data?.sql_parameters || [ctx.id],
+      },
     );
   }
 
@@ -387,6 +404,10 @@ async function case3(ctx) {
     before[owner]?.local?.last_modified
       ?? before.hera?.local?.last_modified,
   );
+  const baseAmount = Number(
+    before[owner]?.local?.value
+      ?? before.hera?.local?.value,
+  );
   if (!Number.isSafeInteger(baseVersion)) {
     throw new Error('could not read the base last_modified for the OCC scenario');
   }
@@ -400,12 +421,12 @@ async function case3(ctx) {
       {
         node: 'hera',
         op: 'update',
-        body: { total_amount: 120 },
+        delta: 20,
       },
       {
         node: owner,
         op: 'update',
-        body: { total_amount: 90 },
+        delta: 10,
       },
     ];
   } else if (ctx.variant === 'update-delete') {
@@ -450,6 +471,9 @@ async function case3(ctx) {
 
     const started = clock();
     const expected = `expected_last_modified=${baseVersion}&isolation=${encodeURIComponent(ctx.isolation)}`;
+    const requestedAmount = spec.delta === undefined
+      ? spec.body?.total_amount
+      : baseAmount + spec.delta;
 
     const response = spec.op === 'delete'
       ? await ctx.call(
@@ -462,32 +486,85 @@ async function case3(ctx) {
         'PUT',
         `/api/trips/${ctx.id}`,
         {
-          ...spec.body,
+          ...(spec.delta === undefined ? spec.body : { total_amount: requestedAmount }),
           expected_last_modified: baseVersion,
           isolation: ctx.isolation,
         },
       );
 
-    return ctx.writeTx(
-      `W${index + 1}`,
-      spec.node,
-      spec.op,
-      started,
-      clock(),
-      response,
-      ctx.BASE_AMOUNT,
-    );
+    const attempts = [{
+      ...ctx.writeTx(
+        `W${index + 1}`,
+        spec.node,
+        spec.op,
+        started,
+        clock(),
+        response,
+        baseAmount,
+      ),
+      sql_statement: response.data?.sql_statement || 'SELECT * FROM trips WHERE trip_id = ? FOR UPDATE',
+      sql_parameters: response.data?.sql_parameters || [ctx.id],
+      handled_by: response.data?.handled_by || owner,
+      requested_value: spec.op === 'delete' ? 'delete (tombstone)' : Number(requestedAmount),
+      requested_change: spec.delta ?? null,
+      operation_kind: spec.delta === undefined ? null : 'increment',
+      attempt: 1,
+    }];
+
+    // If this increment lost the first version check, read from the authority.
+    // Hera's local copy is intentionally stale while outbound replication is
+    // blocked, so reading through the writer could return the old version.
+    if (spec.delta !== undefined && response.status === 409) {
+      const latest = await ctx.get(owner, ctx.readPath(ctx.id, ctx.isolation));
+      const latestRow = latest.ok ? latest.data?.row : null;
+      if (!latestRow || Number(latestRow.is_deleted) !== 0) {
+        return attempts;
+      }
+      const retryStarted = clock();
+      const retryAmount = Number(latestRow.total_amount) + spec.delta;
+      const retryVersion = Number(latestRow.last_modified);
+      const retryResponse = await ctx.call(
+        spec.node,
+        'PUT',
+        `/api/trips/${ctx.id}`,
+        {
+          total_amount: retryAmount,
+          expected_last_modified: retryVersion,
+          isolation: ctx.isolation,
+        },
+      );
+      attempts.push({
+        ...ctx.writeTx(
+          `W${index + 1}R`,
+          spec.node,
+          'update',
+          retryStarted,
+          clock(),
+          retryResponse,
+          Number(latestRow.total_amount),
+        ),
+        sql_statement: retryResponse.data?.sql_statement || 'SELECT * FROM trips WHERE trip_id = ? FOR UPDATE',
+        sql_parameters: retryResponse.data?.sql_parameters || [ctx.id],
+        handled_by: retryResponse.data?.handled_by || owner,
+        requested_value: retryAmount,
+        requested_change: spec.delta,
+        operation_kind: 'increment',
+        attempt: 2,
+      });
+    }
+
+    return attempts;
   })());
 
   gate.open();
 
-  const transactions = await Promise.all(tasks);
+  const transactions = (await Promise.all(tasks)).flat();
 
   // Save the local states before allowing replication.
   const during = await ctx.snapshot(ctx.id, ctx.isolation);
 
-  // Exactly one version-checked write should be accepted; the other must be
-  // rejected as a stale version.
+  // A stale first attempt is rejected. For Add + Add, its intent is then
+  // reapplied against the latest value using that value's version.
   const accepted = transactions
     .filter((tx) => tx.status === 200 && tx.last_modified !== null)
     .map((tx) => ({
@@ -528,7 +605,7 @@ async function case3(ctx) {
     after[owner]?.local,
   ];
 
-  // Both nodes should match the accepted write.
+  // Both nodes should match the latest accepted write.
   const finalMatch = Boolean(expectedWinner)
     && finalHolders.every((row) => (
       row.status === 200
@@ -536,7 +613,7 @@ async function case3(ctx) {
       && Number(row.is_deleted) === Number(expectedWinner.is_deleted)
     ));
 
-  // Used for the additional update-update check below.
+  // Used for the additive update check below.
   const finalValue = after.hera?.local?.status === 200
     ? Number(after.hera.local.value)
     : null;
@@ -548,15 +625,22 @@ async function case3(ctx) {
       `expected_last_modified=${baseVersion}`,
     ),
     check(
-      'exactly one concurrent write was accepted',
-      accepted.length === 1 && rejected.length === 1,
-      transactions.map((tx) => `${tx.node}:${tx.status}`).join(', '),
+      ctx.variant === 'update-update'
+        ? 'both additions were accepted (the stale attempt was retried)'
+        : 'exactly one concurrent write was accepted',
+      ctx.variant === 'update-update'
+        ? accepted.length === 2 && rejected.length === 1
+        : accepted.length === 1 && rejected.length === 1,
+      transactions.map((tx) => `${tx.tx}:${tx.status}`).join(', '),
     ),
     check(
-      'the losing write got 409 instead of being silently discarded',
-      rejected.length === 1,
+      ctx.variant === 'update-update'
+        ? 'the losing addition was retried after the version conflict'
+        : 'the losing write got 409 instead of being silently discarded',
+      rejected.length === 1
+        && (ctx.variant !== 'update-update' || transactions.some((tx) => tx.attempt === 2 && tx.status === 200)),
       rejected
-        .map((tx) => `${tx.node}:${tx.status} ${tx.error || ''}`.trim())
+        .map((tx) => `${tx.tx}:${tx.status} ${tx.error || ''}`.trim())
         .join(', ') || 'none',
     ),
     check(
@@ -580,14 +664,13 @@ async function case3(ctx) {
     ),
   ]);
 
-  // When both nodes update the amount, the final value should be one
-  // of the submitted values, not the result of adding the two updates.
   if (ctx.variant === 'update-update') {
+    const expectedTotal = baseAmount + 30;
     addChecks(consistency, [
       check(
-        'final value is one submitted value, not the arithmetic sum',
-        finalValue !== 110,
-        `final=${finalValue}`,
+        'final value includes both additions',
+        finalValue === expectedTotal,
+        `starting value=${expectedTotal - 30}, additions=20+10, final=${finalValue}`,
       ),
     ]);
   }
@@ -610,10 +693,14 @@ async function case3(ctx) {
 
   // Summarize what happened during the experiment.
   const notes = [
-    `Both writers read version ${baseVersion} and sent expected_last_modified=${baseVersion}.`,
+    ctx.variant === 'update-update'
+      ? `Hera adds 20 and ${owner} adds 10; both begin from version ${baseVersion}.`
+      : `Both writers read version ${baseVersion} and sent expected_last_modified=${baseVersion}.`,
     `Version-checked writes are routed to ${owner}, the row's write authority, so the row lock serializes them.`,
-    rejected.length
-      ? `The losing writer (${rejected.map((tx) => tx.node).join(', ')}) received 409, so its update was not silently lost.`
+    rejected.length && ctx.variant === 'update-update'
+      ? `The stale first attempt received 409, then its +${transactions.find((tx) => tx.attempt === 2)?.requested_change ?? 0} increment was retried against the latest value.`
+      : rejected.length
+        ? `The losing writer (${rejected.map((tx) => tx.node).join(', ')}) received 409, so its update was not silently lost.`
       : 'No write was rejected; inspect authority routing and the row lock.',
     duringDisagree
       ? `Before unblocking the holders disagreed (${writers
@@ -626,7 +713,9 @@ async function case3(ctx) {
   ];
 
   return {
-    title: `Case 3: ${ctx.variant.replace('-', ' vs ')} with optimistic concurrency control`,
+    title: ctx.variant === 'update-update'
+      ? 'Case 3: concurrent additions with optimistic concurrency control'
+      : `Case 3: ${ctx.variant.replace('-', ' vs ')} with optimistic concurrency control`,
     transactions,
     snapshots: {
       before,

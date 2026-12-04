@@ -13,7 +13,6 @@
   <nav class="tabs" role="tablist">
     <button class="tab active" data-tab="records" role="tab">Records</button>
     <button class="tab" data-tab="reports" role="tab">Reports</button>
-    <button class="tab" data-tab="cluster" role="tab">Cluster</button>
     <button class="tab" data-tab="lab" role="tab">Concurrency Lab</button>
     <button class="tab" data-tab="crash-setting" role="tab">Crash setting</button>
   </nav>
@@ -21,11 +20,29 @@
   <main>
     <!-- RECORDS -->
     <section class="panel tab-panel active" id="panel-records">
+      <div class="editor" id="editor">
+        <div class="panel-head">
+          <h3 id="editor-title">New record</h3>
+          <div class="row-actions">
+            <button id="editor-cancel" class="ghost" type="button">Clear</button>
+          </div>
+        </div>
+        <form id="record-form" class="form-grid">
+          <label>Trip ID <input id="r-id" type="number" placeholder="leave blank to auto-assign"></label>
+          <label>Vendor <input id="r-vendor" type="text" required></label>
+          <label>Pickup <input id="r-pickup" type="text" placeholder="YYYY-MM-DD HH:MM:SS" required></label>
+          <label>Dropoff <input id="r-dropoff" type="text" placeholder="YYYY-MM-DD HH:MM:SS" required></label>
+          <label>Distance <input id="r-distance" type="number" step="0.01" min="0" required></label>
+          <label>Total amount <input id="r-amount" type="number" step="0.01" required></label>
+          <div class="row-actions span-2">
+            <button type="submit" id="editor-save">Insert record</button>
+            <span id="editor-msg" class="muted"></span>
+          </div>
+        </form>
+      </div>
+
       <div class="panel-head">
         <h2>Search records</h2>
-        <div class="row-actions">
-          <button id="new-record" class="ghost">New record</button>
-        </div>
       </div>
 
       <form id="filter-form" class="filters">
@@ -65,26 +82,6 @@
         <button id="page-next" class="ghost" type="button">Next</button>
       </div>
 
-      <div class="editor" id="editor">
-        <div class="panel-head">
-          <h3 id="editor-title">New record</h3>
-          <div class="row-actions">
-            <button id="editor-cancel" class="ghost" type="button">Clear</button>
-          </div>
-        </div>
-        <form id="record-form" class="form-grid">
-          <label>Trip ID <input id="r-id" type="number" placeholder="leave blank to auto-assign"></label>
-          <label>Vendor <input id="r-vendor" type="text" required></label>
-          <label>Pickup <input id="r-pickup" type="text" placeholder="YYYY-MM-DD HH:MM:SS" required></label>
-          <label>Dropoff <input id="r-dropoff" type="text" placeholder="YYYY-MM-DD HH:MM:SS" required></label>
-          <label>Distance <input id="r-distance" type="number" step="0.01" min="0" required></label>
-          <label>Total amount <input id="r-amount" type="number" step="0.01" required></label>
-          <div class="row-actions span-2">
-            <button type="submit" id="editor-save">Insert record</button>
-            <span id="editor-msg" class="muted"></span>
-          </div>
-        </form>
-      </div>
     </section>
 
     <!-- REPORTS -->
@@ -109,94 +106,53 @@
       </div>
     </section>
 
-    <!-- CLUSTER -->
-    <section class="panel tab-panel" id="panel-cluster">
-      <div class="panel-head">
-        <h2>Cluster health</h2>
-        <div class="row-actions">
-          <button id="cluster-refresh" class="ghost">Refresh</button>
-          <button id="cluster-flush">Flush queues</button>
-        </div>
-      </div>
-      <div id="cluster-msg" class="status muted"></div>
-
-      <div class="verdict-row">
-        <div id="cluster-verdict" class="verdict pending">NO DATA</div>
-        <span id="cluster-generated" class="muted"></span>
-      </div>
-
-      <div class="grid-3" id="cluster-nodes"></div>
-
-      <h3 class="subhead">Fragment and consistency checks</h3>
-      <div id="cluster-checks" class="checks muted">No data yet.</div>
-
-      <h3 class="subhead">Replication flags</h3>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Node</th><th>Block inbound</th><th>Block outbound</th><th>Controls</th></tr>
-          </thead>
-          <tbody id="cluster-flags"><tr><td colspan="4" class="muted">No data yet.</td></tr></tbody>
-        </table>
-      </div>
-
-      <h3 class="subhead">Outbox <span id="pending-total" class="muted small"></span></h3>
-      <div id="cluster-outbox" class="outbox-grid"></div>
-    </section>
-
     <!-- LAB -->
     <section class="panel tab-panel" id="panel-lab">
       <div class="panel-head">
         <h2>Concurrency lab</h2>
         <div class="row-actions">
           <label>Trip ID <input id="lab-id" type="number" min="9200" max="9299" value="9202"></label>
-          <button id="lab-download" class="ghost" disabled>Download JSON</button>
+          <label>Isolation level
+            <select id="lab-isolation">
+              <option value="READ UNCOMMITTED">READ UNCOMMITTED</option>
+              <option value="READ COMMITTED">READ COMMITTED</option>
+              <option value="REPEATABLE READ" selected>REPEATABLE READ</option>
+              <option value="SERIALIZABLE">SERIALIZABLE</option>
+            </select>
+          </label>
         </div>
       </div>
 
       <div id="case-list" class="cases"><p class="muted">Loading cases...</p></div>
-      <div id="lab-status" class="status muted">Idle. Pick a case to run.</div>
-
-      <div class="verdict-row">
-        <div id="lab-verdict" class="verdict pending">NO RUN</div>
-        <span id="lab-meta" class="muted"></span>
-      </div>
-
-      <div class="grid-3" id="lab-nodes">
-        <article class="node-card" data-node="hera"><h3>hera</h3><div class="node-body muted">No data</div></article>
-        <article class="node-card" data-node="artemis"><h3>artemis</h3><div class="node-body muted">No data</div></article>
-        <article class="node-card" data-node="athena"><h3>athena</h3><div class="node-body muted">No data</div></article>
-      </div>
-
-      <h3 class="subhead">Transactions</h3>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Tx</th><th>Node</th><th>Op</th><th>Status</th><th>Served by</th>
-              <th>Before</th><th>After / Value</th><th>last_modified</th><th>last_origin</th>
-              <th>Start ms</th><th>End ms</th><th>Note</th>
-            </tr>
-          </thead>
-          <tbody id="lab-tx"><tr><td colspan="12" class="muted">No run yet.</td></tr></tbody>
-        </table>
-      </div>
-
-      <div class="grid-2">
-        <div>
-          <h3 class="subhead">Checks</h3>
-          <div id="lab-checks" class="checks muted">No run yet.</div>
-          <h3 class="subhead">Notes</h3>
-          <ul id="lab-notes" class="notes muted"><li>No run yet.</li></ul>
+      <div id="lab-result-banner" class="lab-result-banner pending" aria-live="polite">
+        <div class="lab-result-heading">
+          <span id="lab-verdict" class="verdict pending">NO RUN</span>
+          <strong id="lab-case-label">Pick a case to run</strong>
         </div>
-        <div>
-          <h3 class="subhead">Snapshots</h3>
-          <pre id="lab-snapshots" class="code">No run yet.</pre>
+        <p id="lab-reason" class="lab-reason">The result explanation will appear here.</p>
+        <div class="lab-meta">
+          <span>Run <b id="lab-meta-run">-</b></span>
+          <span>Trip <b id="lab-meta-item">-</b></span>
+          <span>Isolation <b id="lab-meta-isolation">-</b></span>
+          <span><abbr title="Elapsed wall-clock time from the start of the experiment through the final snapshot." tabindex="0">Duration</abbr> <b id="lab-meta-duration">-</b></span>
+          <span><abbr title="Time spent waiting for the stored copies of this trip to agree after the write." tabindex="0">Convergence</abbr> <b id="lab-meta-convergence">-</b></span>
+          <span>Run on <b id="lab-meta-node">-</b></span>
         </div>
+        <div id="lab-status" class="status muted">Idle. Pick a case to run.</div>
       </div>
 
-      <h3 class="subhead">Replication / outbox</h3>
-      <pre id="lab-replication" class="code">No run yet.</pre>
+      <div class="lab-query-grid" id="lab-query-results">
+        <article class="lab-query-card" data-node="hera"><h3>Hera</h3><p class="muted">SQL statement(s)</p><pre class="code lab-query-statement">No run yet.</pre><div class="node-copy-note muted"></div><h4>Comparison</h4><div class="table-wrap"><table><thead><tr><th>Field</th><th>Stored locally</th><th>Returned by read</th></tr></thead><tbody><tr><td colspan="3" class="muted">No run yet.</td></tr></tbody></table></div></article>
+        <article class="lab-query-card" data-node="artemis"><h3>Artemis</h3><p class="muted">SQL statement(s)</p><pre class="code lab-query-statement">No run yet.</pre><div class="node-copy-note muted"></div><h4>Comparison</h4><div class="table-wrap"><table><thead><tr><th>Field</th><th>Stored locally</th><th>Returned by read</th></tr></thead><tbody><tr><td colspan="3" class="muted">No run yet.</td></tr></tbody></table></div></article>
+        <article class="lab-query-card" data-node="athena"><h3>Athena</h3><p class="muted">SQL statement(s)</p><pre class="code lab-query-statement">No run yet.</pre><div class="node-copy-note muted"></div><h4>Comparison</h4><div class="table-wrap"><table><thead><tr><th>Field</th><th>Stored locally</th><th>Returned by read</th></tr></thead><tbody><tr><td colspan="3" class="muted">No run yet.</td></tr></tbody></table></div></article>
+      </div>
+
+      <div class="lab-phase-grid">
+        <article class="lab-phase-card"><h3>Before</h3><p id="lab-phase-before">-</p></article>
+        <article class="lab-phase-card"><h3>During</h3><p id="lab-phase-during">-</p></article>
+        <article class="lab-phase-card"><h3>After</h3><p id="lab-phase-after">-</p></article>
+      </div>
+
     </section>
 
     <!-- CRASH SETTING -->

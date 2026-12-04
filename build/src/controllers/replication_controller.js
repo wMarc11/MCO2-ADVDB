@@ -159,7 +159,13 @@ async function readRecord(req, res) {
     const row = await readLocalRow(id, isolation);
     if (row) {
       if (Number(row.is_deleted) !== 0) throw new HttpError(404, `Trip ${id} not found`);
-      return res.json({ node: cfg.nodeId, served_by: cfg.nodeId, row });
+      return res.json({
+        node: cfg.nodeId,
+        served_by: cfg.nodeId,
+        row,
+        sql_statement: 'SELECT * FROM trips WHERE trip_id = ?',
+        sql_parameters: [id],
+      });
     }
     // The owner can be missing a row that was just written elsewhere and has
     // not replicated yet. Fall through and ask hera before answering 404.
