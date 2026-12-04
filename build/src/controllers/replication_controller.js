@@ -408,8 +408,6 @@ router.post('/internal/write', wrap(receiveWrite));
 module.exports = {
   router,
   wrap,
-  HttpError,
-  submit,
   insertRecord,
   updateRecord,
   deleteRecord,

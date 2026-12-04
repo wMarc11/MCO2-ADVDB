@@ -29,8 +29,6 @@ function parseIsolation(value) {
 }
 
 let running = false;
-let lastResult = null;
-const history = [];
 
 function catalogPayload() {
   if (!cases) {
@@ -40,8 +38,6 @@ function catalogPayload() {
 }
 
 router.get('/cases', (_req, res) => res.json(catalogPayload()));
-router.get('/last', (_req, res) => res.json({ result: lastResult }));
-router.get('/history', (_req, res) => res.json({ runs: history.slice().reverse() }));
 
 // Local row including tombstones. helpers.snapshot() uses this on remote nodes
 // so the lab can show is_deleted=1 even though the public read hides it.
@@ -138,19 +134,6 @@ router.post('/run', wrap(async (req, res) => {
     if (!resultCheck.ok) {
       throw httpError(500, `scenario result violates the demo contract: ${resultCheck.errors.join('; ')}`);
     }
-
-    lastResult = result;
-    let verdict;
-    if (result.consistency) verdict = result.consistency.verdict;
-    history.push({
-      run_id: result.run_id,
-      case: caseNo,
-      variant,
-      item: id,
-      verdict,
-      started_at: result.started_at,
-    });
-    if (history.length > 20) history.shift();
 
     finalResult = result;
   } finally {

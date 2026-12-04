@@ -353,30 +353,6 @@ async function clusterSummaryData() {
 
 // Cluster state and replication endpoints.
 
-async function clusterFlags(req, res) {
-  // Return state for every node, including which nodes could not be reached.
-  const entries = await Promise.all(NODES.map(async (node) => {
-    try {
-      if (node === cfg.nodeId) {
-        return [node, {
-          reached: true,
-          block_inbound: await repl.getFlag('block_inbound'),
-          block_outbound: await repl.getFlag('block_outbound'),
-        }];
-      }
-      const { data } = await transport.get(node, '/api/node-state');
-      return [node, {
-        reached: true,
-        block_inbound: Boolean(data.block_inbound),
-        block_outbound: Boolean(data.block_outbound),
-      }];
-    } catch (err) {
-      return [node, { reached: false, error: err.message }];
-    }
-  }));
-  res.json({ node: cfg.nodeId, nodes: Object.fromEntries(entries) });
-}
-
 async function setClusterFlag(req, res) {
   const body = req.body || {};
   const node = body.node;
@@ -397,71 +373,6 @@ async function setClusterFlag(req, res) {
   }
 
   res.json({ node, ...flags, applied: true });
-}
-
-async function localOutbox(status, limit) {
-  let filter = status;
-  if (status === 'ALL') filter = null;
-
-  let where = '';
-  let params = [limit];
-  if (filter) {
-    where = 'WHERE status = ?';
-    params = [filter, limit];
-  }
-
-  return db.query(
-    `SELECT note_id, origin_node, operation, trip_id, target_node, status, attempts,
-            last_error, created_at, applied_at
-     FROM outbox ${where}
-     ORDER BY note_id DESC LIMIT ?`,
-    params
-  );
-}
-
-async function nodeOutbox(node, status, limit) {
-  if (node === cfg.nodeId) {
-    return localOutbox(status, limit);
-  }
-  const { data } = await transport.get(
-    node,
-    `/api/outbox?status=${encodeURIComponent(status)}&limit=${limit}`
-  );
-  return data.rows || [];
-}
-
-async function clusterOutbox(req, res) {
-  const requested = toText(req.query.status).toUpperCase();
-  let status = 'ALL';
-  if (['ALL', 'PENDING', 'APPLIED'].includes(requested)) status = requested;
-
-  let limit = Number(req.query.limit) || 20;
-  if (limit < 1) limit = 1;
-  if (limit > 200) limit = 200;
-
-  // Load the requested page and pending count for each node in parallel.
-  const entries = await Promise.all(NODES.map(async (node) => {
-    try {
-      const [page, pending] = await Promise.all([
-        nodeOutbox(node, status, limit),
-        nodeOutbox(node, 'PENDING', 200),
-      ]);
-      return [node, { reached: true, rows: page, pending: pending.length }];
-    } catch (err) {
-      return [node, { reached: false, rows: [], pending: 0, error: err.message }];
-    }
-  }));
-
-  const nodes = Object.fromEntries(entries);
-  let pendingTotal = 0;
-  for (const entry of Object.values(nodes)) {
-    pendingTotal += entry.pending || 0;
-  }
-  res.json({
-    node: cfg.nodeId,
-    nodes,
-    pending_total: pendingTotal,
-  });
 }
 
 async function flushAll(req, res) {
@@ -488,19 +399,10 @@ router.get('/api/local/stats', wrap(async (req, res) => {
 
 router.get('/api/trips', wrap(clusterTrips));
 
-router.get('/api/cluster/summary', wrap(async (req, res) => {
-  res.json(await clusterSummaryData());
-}));
-router.get('/api/cluster/flags', wrap(clusterFlags));
 router.post('/api/cluster/flags', wrap(setClusterFlag));
-router.get('/api/cluster/outbox', wrap(clusterOutbox));
 router.post('/api/cluster/flush', wrap(flushAll));
 
 module.exports = {
   router,
-  wrap,
   clusterSummaryData,
-  localStats,
-  filtersFrom,
-  whereClause,
 };

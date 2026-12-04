@@ -8,7 +8,6 @@ const replicationController = require('./controllers/replication_controller');
 const catalogController = require('./controllers/catalog_controller');
 const reportsController = require('./controllers/reports_controller');
 const demoController = require('./controllers/demo_controller');
-const recoveryController = require('./controllers/recovery_controller');
 const repl = require('./controllers/replication_helpers');
 const { wrap } = require('./controllers/controller_utils');
 
@@ -20,7 +19,6 @@ app.use(replicationController.router);
 app.use(catalogController.router);
 app.use(reportsController.router);
 app.use('/api/demo', demoController);
-app.use('/api/recovery', recoveryController);
 app.use('/replicate', replicationRoutes);
 
 // Quick proof that the correct node is alive
