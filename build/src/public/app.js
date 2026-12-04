@@ -191,8 +191,11 @@ async function saveRecord(event) {
     }
 
     const row = result.row || {};
+    const fallbackNote = result.fallback_from
+      ? ` through Hera because ${result.fallback_from} was unavailable (Hera's copy may be behind)`
+      : '';
     const note = result.note_id ? `, queued to ${result.target} as note ${result.note_id}` : '';
-    $('editor-msg').textContent = `Saved trip ${row.trip_id}${note}.`;
+    $('editor-msg').textContent = `Saved trip ${row.trip_id}${fallbackNote}${note}.`;
     fillEditor(null);
     $('record-form').reset();
     await loadRecords();
@@ -220,8 +223,11 @@ async function deleteRecord(id) {
 
   try {
     const result = await api(`/api/trips/${id}${query}`, { method: 'DELETE' });
+    const fallbackNote = result.fallback_from
+      ? ` through Hera because ${result.fallback_from} was unavailable (Hera's copy may be behind)`
+      : '';
     const note = result.note_id ? `, queued to ${result.target} as note ${result.note_id}` : '';
-    setMsg('records-msg', `Deleted trip ${id}${note}.`);
+    setMsg('records-msg', `Deleted trip ${id}${fallbackNote}${note}.`);
     await loadRecords();
   } catch (err) {
     if (err.status === 409) {

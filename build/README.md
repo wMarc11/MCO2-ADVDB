@@ -87,9 +87,13 @@ PUT /api/trips/9202
   version. Two concurrent writers that read the same version therefore produce
   one success and one `409`, instead of both reporting success and one being
   silently discarded.
-- Version-checked writes have no local fallback: if the authority is
-  unreachable, the client gets an error and can retry. Accepting the write
-  locally would bypass the single-authority version check.
+- If the authority or its database is unavailable, a version-checked write can
+  fall back to Hera. Hera checks the same `expected_last_modified`, commits the
+  write with its own outbox note, and queues delivery to the parity shard.
+- Hera's replica can lag behind the unavailable shard. The version check on
+  Hera protects against conflicts it has seen, but cannot detect an owner write
+  that committed just before the outage and has not replicated yet. Fallback
+  improves availability with that stale-copy risk; the Records UI labels it.
 - Deletes accept the version as a query parameter:
   `DELETE /api/trips/9202?expected_last_modified=1764835200000`.
 

@@ -22,17 +22,86 @@ function idFromRequest(req) {
  * node stores the row, otherwise forward to the owner and fall back to hera so
  * a queued note can be delivered after recovery.
  *
- * Version-checked writes (OCC) are different: they are executed only by the
- * row's single write authority (the parity shard) and have no fallback. The
- * authority locks the row, compares expected_last_modified, and rejects stale
- * writes with 409. This is what prevents a concurrent update from being
- * silently lost.
+ * Version-checked writes go to the row's parity owner first. If that node or
+ * its database is unavailable, Hera can accept the same version-checked write
+ * and queue it for the owner to apply after recovery.
  */
+const DB_CONNECTION_ERRORS = new Set([
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+  'PROTOCOL_CONNECTION_LOST',
+  'ER_SERVER_SHUTDOWN',
+  'ER_SERVER_GONE_ERROR',
+]);
+
+function isDatabaseUnavailable(err) {
+  const code = err && (err.code || (err.cause && err.cause.code));
+  const message = String(err && err.message ? err.message : '');
+  return DB_CONNECTION_ERRORS.has(code)
+    || /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|PROTOCOL_CONNECTION_LOST|ER_SERVER_SHUTDOWN|ER_SERVER_GONE_ERROR|server has gone away|connection lost|timed out/i.test(message);
+}
+
+function isOwnerUnavailable(err) {
+  return Boolean(err && err.unreachable) || isDatabaseUnavailable(err);
+}
+
+async function writeThroughHera(op, id, fields, isolation, expected, failedNode) {
+  const fallbackFrom = failedNode || cfg.nodeId;
+
+  try {
+    if (cfg.nodeId === 'hera') {
+      const data = await repl.writeLocal(op, id, fields, {
+        isolation,
+        expectedLastModified: expected,
+      });
+      return { ...data, handled_by: 'hera', fallback_from: fallbackFrom };
+    }
+
+    const body = { op, id, fields, isolation };
+    if (expected !== undefined) body.expected_last_modified = expected;
+    const { data } = await transport.post('hera', '/internal/write', body);
+    return {
+      ...data,
+      forwarded_from: cfg.nodeId,
+      fallback_from: fallbackFrom,
+    };
+  } catch (err) {
+    if ([400, 404, 409, 422].includes(err.status)) {
+      throw new HttpError(err.status, err.message, {
+        expected_last_modified: err.expected_last_modified,
+        current_last_modified: err.current_last_modified,
+      });
+    }
+    throw new HttpError(
+      503,
+      `Could not save through Hera after ${fallbackFrom} became unavailable (${err.message})`,
+    );
+  }
+}
+
+async function writeLocallyOrFallback(op, id, fields, isolation, expected, owner) {
+  try {
+    return await repl.writeLocal(op, id, fields, {
+      isolation,
+      expectedLastModified: expected,
+    });
+  } catch (err) {
+    if (cfg.nodeId !== 'hera' && isDatabaseUnavailable(err)) {
+      return writeThroughHera(op, id, fields, isolation, expected, owner);
+    }
+    throw err;
+  }
+}
+
 async function submit(op, tripId, fields, isolation, expectedLastModified) {
   const expected = repl.parseExpectedLastModified(expectedLastModified);
 
   if (op === 'insert' && (tripId === null || tripId === undefined || tripId === '')) {
-    return repl.writeLocal('insert', null, fields, { isolation });
+    return writeLocallyOrFallback('insert', null, fields, isolation, undefined, cfg.nodeId);
   }
 
   const id = repl.parseTripId(tripId);
@@ -40,10 +109,7 @@ async function submit(op, tripId, fields, isolation, expectedLastModified) {
 
   if (expected !== undefined) {
     if (cfg.nodeId === owner) {
-      return repl.writeLocal(op, id, fields, {
-        isolation,
-        expectedLastModified: expected,
-      });
+      return writeLocallyOrFallback(op, id, fields, isolation, expected, owner);
     }
 
     try {
@@ -56,18 +122,15 @@ async function submit(op, tripId, fields, isolation, expectedLastModified) {
       });
       return { ...data, forwarded_from: cfg.nodeId };
     } catch (err) {
-      if (!err.unreachable && err.status !== 503) {
-        throw new HttpError(err.status || 502, err.message);
+      if (isOwnerUnavailable(err)) {
+        return writeThroughHera(op, id, fields, isolation, expected, owner);
       }
-      throw new HttpError(
-        503,
-        `Write authority ${owner} is unavailable; version-checked write not accepted (${err.message})`
-      );
+      throw new HttpError(err.status || 502, err.message);
     }
   }
 
   if (cfg.ownsRow(cfg.nodeId, id)) {
-    return repl.writeLocal(op, id, fields, { isolation });
+    return writeLocallyOrFallback(op, id, fields, isolation, undefined, owner);
   }
 
   // Try the shard owner first. Blind writes can fall back to Hera.
@@ -84,9 +147,12 @@ async function submit(op, tripId, fields, isolation, expectedLastModified) {
         fields,
         isolation,
       });
-      return { ...data, forwarded_from: cfg.nodeId };
+      const fallback = node === 'hera' && owner !== cfg.nodeId
+        ? { fallback_from: owner }
+        : {};
+      return { ...data, forwarded_from: cfg.nodeId, ...fallback };
     } catch (err) {
-      if (!err.unreachable && err.status !== 503) {
+      if (!err.unreachable && err.status !== 503 && !isDatabaseUnavailable(err)) {
         throw new HttpError(err.status || 502, err.message);
       }
       lastUnreachable = err;
