@@ -8,7 +8,7 @@ const cfg = require('../config');
 const db = require('../db');
 const transport = require('./transport');
 const repl = require('./replication_helpers');
-const { wrap } = require('./controller_utils');
+const { wrap, isDatabaseUnavailable } = require('./controller_utils');
 
 const { HttpError } = repl;
 const router = express.Router();
@@ -142,11 +142,18 @@ async function localTrips(req, res) {
 async function clusterTrips(req, res) {
   const filters = filtersFrom(req.query);
   let readFromShards = false;
+  let heraUnavailable = false;
 
   if (cfg.nodeId === 'hera') {
     // Hera can answer requests while inbound replication is blocked, but its
     // copy may be stale. Use the shards until replication resumes.
-    readFromShards = await repl.getFlag('block_inbound');
+    try {
+      readFromShards = await repl.getFlag('block_inbound');
+    } catch (err) {
+      if (!isDatabaseUnavailable(err)) throw err;
+      readFromShards = true;
+      heraUnavailable = true;
+    }
   } else {
     // Check Hera's replication flag directly. Its listing endpoint can still
     // return rows even when inbound replication is blocked.
@@ -155,20 +162,27 @@ async function clusterTrips(req, res) {
       readFromShards = Boolean(state.block_inbound);
     } catch (_) {
       readFromShards = true;
+      heraUnavailable = true;
     }
   }
 
   if (!readFromShards && cfg.nodeId === 'hera') {
-    const { total, rows } = await queryLocal(filters);
-    return res.json({
-      node: cfg.nodeId,
-      served_by: 'hera',
-      source: 'local',
-      total,
-      limit: filters.limit,
-      offset: filters.offset,
-      rows,
-    });
+    try {
+      const { total, rows } = await queryLocal(filters);
+      return res.json({
+        node: cfg.nodeId,
+        served_by: 'hera',
+        source: 'local',
+        total,
+        limit: filters.limit,
+        offset: filters.offset,
+        rows,
+      });
+    } catch (err) {
+      if (!isDatabaseUnavailable(err)) throw err;
+      readFromShards = true;
+      heraUnavailable = true;
+    }
   }
 
   // Use Hera's full copy when it is accepting replication.
@@ -231,6 +245,7 @@ async function clusterTrips(req, res) {
     node: cfg.nodeId,
     served_by: 'shards',
     source: 'shards',
+    ...(heraUnavailable ? { fallback_from: 'hera' } : {}),
     total,
     limit: filters.limit,
     offset: filters.offset,

@@ -41,6 +41,11 @@ function esc(value) {
     .replace(/'/g, '&#39;');
 }
 
+function nodeLabel(node) {
+  const name = String(node || 'hera');
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
 function fmt(value) {
   return value === null || value === undefined || value === '' ? '-' : String(value);
 }
@@ -191,8 +196,10 @@ async function saveRecord(event) {
     }
 
     const row = result.row || {};
+    const fallbackNode = result.handled_by || 'hera';
+    const fallbackCaveat = fallbackNode === 'hera' ? ` (Hera's copy may be behind)` : '';
     const fallbackNote = result.fallback_from
-      ? ` through Hera because ${result.fallback_from} was unavailable (Hera's copy may be behind)`
+      ? ` through ${nodeLabel(fallbackNode)} because ${nodeLabel(result.fallback_from)} was unavailable${fallbackCaveat}`
       : '';
     const note = result.note_id ? `, queued to ${result.target} as note ${result.note_id}` : '';
     $('editor-msg').textContent = `Saved trip ${row.trip_id}${fallbackNote}${note}.`;
@@ -223,8 +230,10 @@ async function deleteRecord(id) {
 
   try {
     const result = await api(`/api/trips/${id}${query}`, { method: 'DELETE' });
+    const fallbackNode = result.handled_by || 'hera';
+    const fallbackCaveat = fallbackNode === 'hera' ? ` (Hera's copy may be behind)` : '';
     const fallbackNote = result.fallback_from
-      ? ` through Hera because ${result.fallback_from} was unavailable (Hera's copy may be behind)`
+      ? ` through ${nodeLabel(fallbackNode)} because ${nodeLabel(result.fallback_from)} was unavailable${fallbackCaveat}`
       : '';
     const note = result.note_id ? `, queued to ${result.target} as note ${result.note_id}` : '';
     setMsg('records-msg', `Deleted trip ${id}${fallbackNote}${note}.`);

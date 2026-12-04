@@ -3,7 +3,7 @@ const cfg = require('../config');
 const db = require('../db');
 const repl = require('./replication_helpers');
 const transport = require('./transport');
-const { wrap } = require('./controller_utils');
+const { wrap, isDatabaseUnavailable } = require('./controller_utils');
 
 const { HttpError } = repl;
 const router = express.Router();
@@ -26,25 +26,6 @@ function idFromRequest(req) {
  * its database is unavailable, Hera can accept the same version-checked write
  * and queue it for the owner to apply after recovery.
  */
-const DB_CONNECTION_ERRORS = new Set([
-  'ECONNREFUSED',
-  'ECONNRESET',
-  'ETIMEDOUT',
-  'EHOSTUNREACH',
-  'ENETUNREACH',
-  'EPIPE',
-  'PROTOCOL_CONNECTION_LOST',
-  'ER_SERVER_SHUTDOWN',
-  'ER_SERVER_GONE_ERROR',
-]);
-
-function isDatabaseUnavailable(err) {
-  const code = err && (err.code || (err.cause && err.cause.code));
-  const message = String(err && err.message ? err.message : '');
-  return DB_CONNECTION_ERRORS.has(code)
-    || /ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|PROTOCOL_CONNECTION_LOST|ER_SERVER_SHUTDOWN|ER_SERVER_GONE_ERROR|server has gone away|connection lost|timed out/i.test(message);
-}
-
 function isOwnerUnavailable(err) {
   return Boolean(err && err.unreachable) || isDatabaseUnavailable(err);
 }
@@ -83,6 +64,33 @@ async function writeThroughHera(op, id, fields, isolation, expected, failedNode)
   }
 }
 
+async function writeThroughShard(op, id, fields, isolation, expected, failedNode, owner) {
+  const target = owner === 'artemis' || owner === 'athena' ? owner : 'artemis';
+  const fallbackFrom = failedNode || 'hera';
+  const body = { op, id, fields, isolation };
+  if (expected !== undefined) body.expected_last_modified = expected;
+
+  try {
+    const { data } = await transport.post(target, '/internal/write', body);
+    return {
+      ...data,
+      forwarded_from: cfg.nodeId,
+      fallback_from: fallbackFrom,
+    };
+  } catch (err) {
+    if ([400, 404, 409, 422].includes(err.status)) {
+      throw new HttpError(err.status, err.message, {
+        expected_last_modified: err.expected_last_modified,
+        current_last_modified: err.current_last_modified,
+      });
+    }
+    throw new HttpError(
+      503,
+      `Could not save through ${target} after ${fallbackFrom} became unavailable (${err.message})`,
+    );
+  }
+}
+
 async function writeLocallyOrFallback(op, id, fields, isolation, expected, owner) {
   try {
     return await repl.writeLocal(op, id, fields, {
@@ -90,7 +98,10 @@ async function writeLocallyOrFallback(op, id, fields, isolation, expected, owner
       expectedLastModified: expected,
     });
   } catch (err) {
-    if (cfg.nodeId !== 'hera' && isDatabaseUnavailable(err)) {
+    if (isDatabaseUnavailable(err)) {
+      if (cfg.nodeId === 'hera') {
+        return writeThroughShard(op, id, fields, isolation, expected, 'hera', owner);
+      }
       return writeThroughHera(op, id, fields, isolation, expected, owner);
     }
     throw err;
@@ -226,6 +237,25 @@ async function readLocalRow(id, isolation) {
   }, { isolation });
 }
 
+async function readFromShard(res, id, isolation) {
+  const owner = cfg.ownerOf(id);
+  let path = `/api/trips/${id}`;
+  if (isolation) path += `?isolation=${encodeURIComponent(String(isolation))}`;
+
+  try {
+    const { data } = await transport.get(owner, path);
+    return res.json({
+      ...data,
+      node: cfg.nodeId,
+      served_by: data.served_by || owner,
+      fallback_from: 'hera',
+    });
+  } catch (err) {
+    if (err.status === 404) throw new HttpError(404, `Trip ${id} not found`);
+    throw new HttpError(503, `Hera's database is unavailable and ${owner} could not serve trip ${id} (${err.message})`);
+  }
+}
+
 async function readRecord(req, res) {
   const id = repl.parseTripId(idFromRequest(req));
   const query = req.query || {};
@@ -235,7 +265,15 @@ async function readRecord(req, res) {
   // Fast path: this node holds the record. A local tombstone is authoritative:
   // never fall through and resurrect a stale live copy from another node.
   if (localOwner) {
-    const row = await readLocalRow(id, isolation);
+    let row;
+    try {
+      row = await readLocalRow(id, isolation);
+    } catch (err) {
+      if (cfg.nodeId === 'hera' && isDatabaseUnavailable(err)) {
+        return readFromShard(res, id, isolation);
+      }
+      throw err;
+    }
     if (row) {
       if (Number(row.is_deleted) !== 0) throw new HttpError(404, `Trip ${id} not found`);
       return res.json({

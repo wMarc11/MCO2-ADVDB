@@ -94,6 +94,13 @@ PUT /api/trips/9202
   Hera protects against conflicts it has seen, but cannot detect an owner write
   that committed just before the outage and has not replicated yet. Fallback
   improves availability with that stale-copy risk; the Records UI labels it.
+- If Hera's MySQL is unavailable while its application is still running, row
+  reads fall back to the parity owner and cluster-wide Records listings are
+  assembled from both shards. Writes with an ID are routed to that row's shard;
+  an insert without an ID uses Artemis to allocate an even ID. Shard outbox
+  notes remain pending until Hera recovers. If Hera's application or VM itself
+  is down, open the app through a shard node; a stopped process cannot redirect
+  its own requests.
 - Deletes accept the version as a query parameter:
   `DELETE /api/trips/9202?expected_last_modified=1764835200000`.
 
@@ -108,7 +115,7 @@ version it loaded and reloads on `409`.
 | Insert | `POST /api/trips` | Insert locally (or forward to the owner) and queue a note. |
 | Update | `PUT /api/trips/:id` | Update locally (or forward to the owner) and queue a note. With `expected_last_modified`, a stale write is rejected with `409`. |
 | Delete | `DELETE /api/trips/:id` | Soft-delete locally (or forward to the owner) and queue a note. With `?expected_last_modified=`, a stale delete is rejected with `409`. |
-| Read | `GET /api/trips/:id` | Read the local copy; if this node does not own the row, ask the owner and fall back to hera if necessary. A local tombstone always returns `404`. |
+| Read | `GET /api/trips/:id` | Read the local copy; if this node does not own the row, ask the owner and fall back to hera if necessary. If Hera's database is unavailable, Hera reads from the parity owner. A local tombstone always returns `404`. |
 | Outbox | `GET /api/outbox?status=PENDING\|APPLIED\|ALL` | Inspect this node's notes. |
 | Flush | `POST /api/replication/flush` | Run the delivery worker once immediately. |
 | Node state | `GET/POST /api/node-state` | Read or set `block_inbound` / `block_outbound` for failure tests. |
