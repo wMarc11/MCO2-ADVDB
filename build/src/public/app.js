@@ -627,6 +627,46 @@ $('lab-download').addEventListener('click', () => {
 
 // ----------------------------------------------------------------- recovery
 
+const manualRecoveryNode = () => $('rec-manual-node').value;
+
+$('rec-block-inbound').addEventListener('click', async () => {
+  const node = manualRecoveryNode();
+  setMsg('rec-manual-status', `Blocking inbound replication on ${node}...`);
+  try {
+    const result = await postJson('/api/cluster/flags', { node, block_inbound: true });
+    $('rec-manual-proof').textContent = JSON.stringify(result, null, 2);
+    setMsg('rec-manual-status', `Inbound replication is blocked on ${node}. Perform a transaction through another node now.`);
+  } catch (err) {
+    setMsg('rec-manual-status', `Could not block ${node}: ${err.message}`, true);
+  }
+});
+
+$('rec-restore-replay').addEventListener('click', async () => {
+  const node = manualRecoveryNode();
+  const tripId = Number($('rec-manual-trip').value);
+  if (!Number.isSafeInteger(tripId)) {
+    setMsg('rec-manual-status', 'Enter a valid trip ID to verify.', true);
+    return;
+  }
+  setMsg('rec-manual-status', `Restoring inbound traffic on ${node}...`);
+  try {
+    await postJson('/api/cluster/flags', { node, block_inbound: false });
+    setMsg('rec-manual-status', `Inbound restored. Flushing pending replication and checking trip ${tripId} on ${node}...`);
+    const flush = await postJson('/api/cluster/flush', {});
+    let proof = null;
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      proof = await api(`/api/cluster/local-trip?node=${encodeURIComponent(node)}&trip_id=${tripId}`);
+      if (proof.row) break;
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    $('rec-manual-proof').textContent = JSON.stringify({ flush: flush.results, recovered_node_check: proof }, null, 2);
+    if (proof.row) setMsg('rec-manual-status', `Trip ${tripId} is present on ${node}. Compare its value with the transaction you made.`);
+    else setMsg('rec-manual-status', `Inbound restored, but trip ${tripId} was not found locally on ${node}. Check the selected trip ID and outbox.`, true);
+  } catch (err) {
+    setMsg('rec-manual-status', `Recovery check failed: ${err.message}`, true);
+  }
+});
+
 async function loadRecovery() {
   try {
     const data = await api('/api/recovery/cases');

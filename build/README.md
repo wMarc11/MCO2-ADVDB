@@ -176,6 +176,8 @@ The fifth tab simulates the 4 required global failure/recovery cases through the
 
 Each run captures before/during/after snapshots, transaction evidence, outbox state, checks, and a `CONSISTENT` / `INCONSISTENT` / `UNKNOWN` verdict. Scenarios live in `src/demo/recovery_cases.js`; the endpoint is `POST /api/recovery/run`.
 
+The Recovery Lab also has a manual inbound failure control. Select a node and block inbound replication, make a transaction through a different node in the Records tab, then restore inbound and replay. The lab flushes the cluster queues and displays the chosen trip as stored locally on the recovered node. While Hera's inbound replication is blocked, Records reads use the shard union so writes already held by a shard remain visible across the app. This simulates a replication partition at the app level; the target app remains reachable for status and control requests.
+
 ```powershell
 npm run test:recovery
 ```

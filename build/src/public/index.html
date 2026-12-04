@@ -209,6 +209,27 @@
         </div>
       </div>
 
+      <article class="case-card">
+        <h3>Manual inbound failure</h3>
+        <p>Block inbound replication for a node, make a transaction from a different node in the Records tab, then restore inbound traffic and replay pending notes.</p>
+        <div class="row-actions">
+          <label>Node to isolate
+            <select id="rec-manual-node">
+              <option value="hera">hera</option>
+              <option value="artemis">artemis</option>
+              <option value="athena">athena</option>
+            </select>
+          </label>
+          <label>Trip ID to check
+            <input id="rec-manual-trip" type="number" min="1" value="9210">
+          </label>
+          <button id="rec-block-inbound" class="ghost">Block inbound</button>
+          <button id="rec-restore-replay">Restore inbound, replay &amp; verify</button>
+        </div>
+        <div id="rec-manual-status" class="status muted">Ready. Use a different node for the transaction while inbound traffic is blocked.</div>
+        <pre id="rec-manual-proof" class="code">No manual recovery check yet.</pre>
+      </article>
+
       <div id="rec-case-list" class="cases"><p class="muted">Loading cases...</p></div>
       <div id="rec-status" class="status muted">Idle. Pick a recovery case to run.</div>
 

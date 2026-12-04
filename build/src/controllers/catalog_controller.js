@@ -116,10 +116,40 @@ async function localTrips(req, res) {
   });
 }
 
+async function localTripById(tripId) {
+  const rows = await db.query(
+    'SELECT trip_id, total_amount, last_modified, last_origin, is_deleted FROM trips WHERE trip_id = ?',
+    [tripId]
+  );
+  return rows[0] || null;
+}
+
+async function localTrip(req, res) {
+  const tripId = Number(req.params.id);
+  if (!Number.isSafeInteger(tripId)) throw new HttpError(400, 'trip_id must be an integer');
+  res.json({ node: cfg.nodeId, row: await localTripById(tripId) });
+}
+
 async function clusterTrips(req, res) {
   const filters = filtersFrom(req.query);
+  let readFromShards = false;
 
   if (cfg.nodeId === 'hera') {
+    // Hera remains reachable during an app-level inbound block, but its full
+    // replica can be stale. Read the disjoint shard copies until it recovers.
+    readFromShards = await repl.getFlag('block_inbound');
+  } else {
+    // Check Hera's inbound flag separately from its read endpoint: the public
+    // listing still responds while replication traffic is being rejected.
+    try {
+      const { data: state } = await transport.get('hera', '/api/node-state');
+      readFromShards = Boolean(state.block_inbound);
+    } catch (_) {
+      readFromShards = true;
+    }
+  }
+
+  if (!readFromShards && cfg.nodeId === 'hera') {
     const { total, rows } = await queryLocal(filters);
     return res.json({
       node: cfg.nodeId,
@@ -132,28 +162,50 @@ async function clusterTrips(req, res) {
     });
   }
 
-  // Preferred path: one query against the coordinator's full replica.
-  try {
-    const { data } = await transport.get('hera', `/api/local/trips?${queryString(req.query)}`);
-    return res.json({ ...data, node: cfg.nodeId, served_by: 'hera', source: 'coordinator' });
-  } catch (_) {
-    // Fall through to the shard union.
+  // Prefer Hera's full copy while it is accepting replication.
+  if (!readFromShards) {
+    try {
+      const { data } = await transport.get('hera', `/api/local/trips?${queryString(req.query)}`);
+      return res.json({ ...data, node: cfg.nodeId, served_by: 'hera', source: 'coordinator' });
+    } catch (_) {
+      readFromShards = true;
+    }
   }
 
-  const shards = ['artemis', 'athena'];
-  const settled = await Promise.allSettled(shards.map((node) => transport.get(
-    node,
-    `/api/local/trips?${queryString({ ...req.query, limit: 1000, offset: 0 })}`
-  )));
+  // Read enough ordered rows from each shard to serve this page. Local pages
+  // are capped at 200, so keep fetching batches until each shard has supplied
+  // offset + limit rows (or all matching rows). The total count comes from
+  // each shard's COUNT query and is not limited by the batch size.
+  async function shardPage(node) {
+    const needed = filters.offset + filters.limit;
+    const rows = [];
+    let total = 0;
+    do {
+      const batchOffset = rows.length;
+      const batchLimit = Math.min(200, Math.max(needed - rows.length, 1));
+      const { data } = await transport.get(node, `/api/local/trips?${queryString({
+        ...req.query,
+        limit: batchLimit,
+        offset: batchOffset,
+      })}`);
+      total = Number(data.total) || 0;
+      rows.push(...(data.rows || []));
+      if (!data.rows?.length || rows.length >= total || rows.length >= needed) break;
+    } while (true);
+    return { rows: rows.slice(0, needed), total };
+  }
+
+  const settled = await Promise.allSettled(['artemis', 'athena'].map(shardPage));
 
   if (settled.some((result) => result.status === 'rejected')) {
     throw new HttpError(503, 'Neither the coordinator nor both shards are reachable for a full listing');
   }
 
-  const rows = settled
-    .flatMap((result) => result.value.data.rows)
+  const shardResults = settled.map((result) => result.value);
+  const rows = shardResults
+    .flatMap((result) => result.rows)
     .sort((a, b) => Number(a.trip_id) - Number(b.trip_id));
-  const total = rows.length;
+  const total = shardResults.reduce((sum, result) => sum + result.total, 0);
 
   res.json({
     node: cfg.nodeId,
@@ -274,6 +326,22 @@ async function clusterFlags(req, res) {
   res.json({ node: cfg.nodeId, nodes: Object.fromEntries(entries) });
 }
 
+async function clusterLocalTrip(req, res) {
+  const node = toText(req.query.node);
+  const tripId = Number(req.query.trip_id);
+  if (!NODES.includes(node)) throw new HttpError(400, `node must be one of: ${NODES.join(', ')}`);
+  if (!Number.isSafeInteger(tripId)) throw new HttpError(400, 'trip_id must be an integer');
+
+  let row;
+  if (node === cfg.nodeId) {
+    row = await localTripById(tripId);
+  } else {
+    const { data } = await transport.get(node, `/api/local/trip/${tripId}`);
+    row = data.row || null;
+  }
+  res.json({ node, trip_id: tripId, row });
+}
+
 async function setClusterFlag(req, res) {
   const { node } = req.body || {};
   if (!NODES.includes(node)) throw new HttpError(400, `node must be one of: ${NODES.join(', ')}`);
@@ -354,6 +422,7 @@ async function flushAll(req, res) {
 }
 
 router.get('/api/local/trips', wrap(localTrips));
+router.get('/api/local/trip/:id', wrap(localTrip));
 router.get('/api/local/stats', wrap(async (req, res) => {
   res.json({ node: cfg.nodeId, stats: await localStats() });
 }));
@@ -364,6 +433,7 @@ router.get('/api/cluster/summary', wrap(async (req, res) => {
   res.json(await clusterSummaryData());
 }));
 router.get('/api/cluster/flags', wrap(clusterFlags));
+router.get('/api/cluster/local-trip', wrap(clusterLocalTrip));
 router.post('/api/cluster/flags', wrap(setClusterFlag));
 router.get('/api/cluster/outbox', wrap(clusterOutbox));
 router.post('/api/cluster/flush', wrap(flushAll));
