@@ -320,7 +320,10 @@ async function runReport() {
     $('report-body').innerHTML = data.rows.length
       ? data.rows.map((row) => `<tr>${data.columns.map((column) => `<td>${fmt(row[column.key])}</td>`).join('')}</tr>`).join('')
       : `<tr><td colspan="${data.columns.length}" class="muted">No rows.</td></tr>`;
-    setMsg('reports-msg', 'Report ready.');
+    const sourceNote = data.fallback_from
+      ? ` Hera is unavailable; report calculated from ${nodeLabel(data.served_by)} data.`
+      : '';
+    setMsg('reports-msg', `Report ready.${sourceNote}`);
   } catch (err) {
     setMsg('reports-msg', `Report failed: ${err.message}`, true);
   }
