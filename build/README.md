@@ -163,20 +163,9 @@ The lab only uses trip IDs `9200`–`9299`, so seed rows and other test rows are
 node scripts/validate-demo-result.js path/to/result.json
 ```
 
-## Recovery Lab
+## Crash setting
 
-The fifth tab simulates the 4 required global failure/recovery cases through the real HTTP API and failure flags:
-
-| Case | Scenario | What it shows |
-|---|---|---|
-| 1 | Shard → Central replication fails | A shard write commits locally, but `hera.block_inbound` causes replication to central to fail; note stays `PENDING`. |
-| 2 | Central recovers missed writes | After unblock, central drains missed notes and converges to the latest shard writes. |
-| 3 | Central → Shard replication fails | A central write commits locally, but target shard `block_inbound` causes replication to fail; note stays `PENDING`. |
-| 4 | Shard recovers missed writes | After unblock, the shard drains missed central notes and converges. |
-
-Each run captures before/during/after snapshots, transaction evidence, outbox state, checks, and a `CONSISTENT` / `INCONSISTENT` / `UNKNOWN` verdict. Scenarios live in `src/demo/recovery_cases.js`; the endpoint is `POST /api/recovery/run`.
-
-The Recovery Lab also has a manual inbound failure control. Select a node and block inbound replication, make a transaction through a different node in the Records tab, then restore inbound and replay. The lab flushes the cluster queues and displays the chosen trip as stored locally on the recovered node. While Hera's inbound replication is blocked, Records reads use the shard union so writes already held by a shard remain visible across the app. This simulates a replication partition at the app level; the target app remains reachable for status and control requests.
+The fifth tab contains the Manual inbound failure control. Select a node and block inbound replication, make a transaction through a different node in the Records tab, then restore inbound and replay. The app flushes the cluster queues and shows the flush results. While Hera's inbound replication is blocked, Records reads use the shard union so writes already held by a shard remain visible across the app. This simulates a replication partition at the app level; the target app remains reachable for status and control requests.
 
 ```powershell
 npm run test:recovery

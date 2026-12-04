@@ -15,7 +15,7 @@
     <button class="tab" data-tab="reports" role="tab">Reports</button>
     <button class="tab" data-tab="cluster" role="tab">Cluster</button>
     <button class="tab" data-tab="lab" role="tab">Concurrency Lab</button>
-    <button class="tab" data-tab="recovery" role="tab">Recovery Lab</button>
+    <button class="tab" data-tab="crash-setting" role="tab">Crash setting</button>
   </nav>
 
   <main>
@@ -199,14 +199,10 @@
       <pre id="lab-replication" class="code">No run yet.</pre>
     </section>
 
-    <!-- RECOVERY LAB -->
-    <section class="panel tab-panel" id="panel-recovery">
+    <!-- CRASH SETTING -->
+    <section class="panel tab-panel" id="panel-crash-setting">
       <div class="panel-head">
-        <h2>Recovery lab</h2>
-        <div class="row-actions">
-          <label>Trip ID <input id="rec-id" type="number" min="9200" max="9299" value="9210"></label>
-          <button id="rec-download" class="ghost" disabled>Download JSON</button>
-        </div>
+        <h2>Crash setting</h2>
       </div>
 
       <article class="case-card">
@@ -220,59 +216,12 @@
               <option value="athena">athena</option>
             </select>
           </label>
-          <label>Trip ID to check
-            <input id="rec-manual-trip" type="number" min="1" value="9210">
-          </label>
           <button id="rec-block-inbound" class="ghost">Block inbound</button>
-          <button id="rec-restore-replay">Restore inbound, replay &amp; verify</button>
+          <button id="rec-restore-replay">Restore inbound &amp; replay</button>
         </div>
         <div id="rec-manual-status" class="status muted">Ready. Use a different node for the transaction while inbound traffic is blocked.</div>
-        <pre id="rec-manual-proof" class="code">No manual recovery check yet.</pre>
+        <pre id="rec-manual-proof" class="code">Flush results will appear here.</pre>
       </article>
-
-      <div id="rec-case-list" class="cases"><p class="muted">Loading cases...</p></div>
-      <div id="rec-status" class="status muted">Idle. Pick a recovery case to run.</div>
-
-      <div class="verdict-row">
-        <div id="rec-verdict" class="verdict pending">NO RUN</div>
-        <span id="rec-meta" class="muted"></span>
-      </div>
-
-      <div class="grid-3" id="rec-nodes">
-        <article class="node-card" data-node="hera"><h3>hera</h3><div class="node-body muted">No data</div></article>
-        <article class="node-card" data-node="artemis"><h3>artemis</h3><div class="node-body muted">No data</div></article>
-        <article class="node-card" data-node="athena"><h3>athena</h3><div class="node-body muted">No data</div></article>
-      </div>
-
-      <h3 class="subhead">Transactions</h3>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Tx</th><th>Node</th><th>Op</th><th>Status</th><th>Served by</th>
-              <th>Before</th><th>After / Value</th><th>last_modified</th><th>last_origin</th>
-              <th>Start ms</th><th>End ms</th><th>Note</th>
-            </tr>
-          </thead>
-          <tbody id="rec-tx"><tr><td colspan="12" class="muted">No run yet.</td></tr></tbody>
-        </table>
-      </div>
-
-      <div class="grid-2">
-        <div>
-          <h3 class="subhead">Checks</h3>
-          <div id="rec-checks" class="checks muted">No run yet.</div>
-          <h3 class="subhead">Notes</h3>
-          <ul id="rec-notes" class="notes muted"><li>No run yet.</li></ul>
-        </div>
-        <div>
-          <h3 class="subhead">Snapshots</h3>
-          <pre id="rec-snapshots" class="code">No run yet.</pre>
-        </div>
-      </div>
-
-      <h3 class="subhead">Replication / outbox</h3>
-      <pre id="rec-replication" class="code">No run yet.</pre>
     </section>
   </main>
 

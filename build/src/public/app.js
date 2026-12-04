@@ -6,7 +6,6 @@ const ROLE = { hera: 'central (full copy)', artemis: 'shard (even ids)', athena:
 
 let clusterFlags = {};
 let labResult = null;
-let recResult = null;
 const records = {
   limit: 25,
   offset: 0,
@@ -625,7 +624,7 @@ $('lab-download').addEventListener('click', () => {
   URL.revokeObjectURL(anchor.href);
 });
 
-// ----------------------------------------------------------------- recovery
+// ------------------------------------------------ manual inbound failure
 
 const manualRecoveryNode = () => $('rec-manual-node').value;
 
@@ -643,150 +642,17 @@ $('rec-block-inbound').addEventListener('click', async () => {
 
 $('rec-restore-replay').addEventListener('click', async () => {
   const node = manualRecoveryNode();
-  const tripId = Number($('rec-manual-trip').value);
-  if (!Number.isSafeInteger(tripId)) {
-    setMsg('rec-manual-status', 'Enter a valid trip ID to verify.', true);
-    return;
-  }
+
   setMsg('rec-manual-status', `Restoring inbound traffic on ${node}...`);
   try {
     await postJson('/api/cluster/flags', { node, block_inbound: false });
-    setMsg('rec-manual-status', `Inbound restored. Flushing pending replication and checking trip ${tripId} on ${node}...`);
+    setMsg('rec-manual-status', 'Inbound restored. Flushing pending replication...');
     const flush = await postJson('/api/cluster/flush', {});
-    let proof = null;
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      proof = await api(`/api/cluster/local-trip?node=${encodeURIComponent(node)}&trip_id=${tripId}`);
-      if (proof.row) break;
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-    $('rec-manual-proof').textContent = JSON.stringify({ flush: flush.results, recovered_node_check: proof }, null, 2);
-    if (proof.row) setMsg('rec-manual-status', `Trip ${tripId} is present on ${node}. Compare its value with the transaction you made.`);
-    else setMsg('rec-manual-status', `Inbound restored, but trip ${tripId} was not found locally on ${node}. Check the selected trip ID and outbox.`, true);
+    $('rec-manual-proof').textContent = JSON.stringify(flush.results, null, 2);
+    setMsg('rec-manual-status', `Inbound restored on ${node}. Pending replication flush finished.`);
   } catch (err) {
-    setMsg('rec-manual-status', `Recovery check failed: ${err.message}`, true);
+    setMsg('rec-manual-status', `Replay failed: ${err.message}`, true);
   }
-});
-
-async function loadRecovery() {
-  try {
-    const data = await api('/api/recovery/cases');
-    const container = $('rec-case-list');
-    if (!data.available || !(data.cases || []).length) {
-      container.innerHTML = '<p class="muted">No recovery scenarios installed on this node yet.</p>';
-      return;
-    }
-
-    container.innerHTML = data.cases.map((entry) => `
-      <article class="case-card">
-        <h3>Case ${entry.case}${entry.title ? ` - ${esc(entry.title)}` : ''}</h3>
-        <p>${esc(entry.description)}</p>
-        <div class="case-actions">
-          ${entry.variants.map((variant) => `
-            <button data-case="${entry.case}" data-variant="${esc(variant.id)}" data-id="${entry.default_id}">${esc(variant.label)}</button>
-          `).join('')}
-        </div>
-      </article>`).join('');
-
-    container.querySelectorAll('button[data-case]').forEach((button) => {
-      button.addEventListener('click', () => runRecovery(button));
-    });
-
-    const first = data.cases[0];
-    if (first && !$('rec-id').value) $('rec-id').value = first.default_id;
-  } catch (err) {
-    $('rec-case-list').innerHTML = `<p class="muted">Could not load recovery catalog: ${esc(err.message)}</p>`;
-  }
-
-  try {
-    const { result } = await api('/api/recovery/last');
-    if (result) renderRecovery(result);
-  } catch (_) { /* no previous run */ }
-}
-
-async function runRecovery(button) {
-  const caseNo = Number(button.dataset.case);
-  const variant = button.dataset.variant;
-  const id = Number($('rec-id').value || button.dataset.id);
-
-  if (!Number.isInteger(id) || id < 9200 || id > 9299) {
-    setMsg('rec-status', 'Trip id must be between 9200 and 9299.', true);
-    return;
-  }
-
-  document.querySelectorAll('#rec-case-list button[data-case]').forEach((item) => { item.disabled = true; });
-  setMsg('rec-status', `Running recovery case ${caseNo} (${variant})...`);
-  try {
-    const result = await postJson('/api/recovery/run', { case: caseNo, variant, id });
-    renderRecovery(result);
-    setMsg('rec-status', `Finished ${result.run_id} - ${result.consistency.verdict}`);
-  } catch (err) {
-    setMsg('rec-status', err.status === 501 ? err.message : `Run failed: ${err.message}`, true);
-  } finally {
-    document.querySelectorAll('#rec-case-list button[data-case]').forEach((item) => { item.disabled = false; });
-  }
-}
-
-function renderRecovery(result) {
-  recResult = result;
-  $('rec-download').disabled = !result;
-
-  const verdict = result.consistency?.verdict || 'NO RUN';
-  const banner = $('rec-verdict');
-  banner.textContent = verdict;
-  banner.className = `verdict ${verdictClass(verdict)}`;
-
-  $('rec-meta').textContent =
-    `run=${fmt(result.run_id)} | case=${fmt(result.case)} ${fmt(result.variant)} | item=${fmt(result.item)} | ` +
-    `duration=${fmt(result.duration_ms)} ms | convergence=${fmt(result.convergence_ms)} ms | node=${fmt(result.node)}`;
-
-  renderNodeCards($('rec-nodes'), result.snapshots?.after || result.snapshots?.before || {});
-
-  const transactions = result.transactions || [];
-  $('rec-tx').innerHTML = transactions.length
-    ? transactions.map((tx) => {
-      const value = tx.op === 'read' ? tx.value : tx.after;
-      const note = tx.note_id ? `${fmt(tx.target)}#${tx.note_id}` : fmt(tx.error);
-      const ok = tx.status >= 200 && tx.status < 300;
-      return `<tr>
-        <td>${fmt(tx.tx)}</td>
-        <td>${fmt(tx.node)}</td>
-        <td>${fmt(tx.op)}</td>
-        <td class="${ok ? 'ok-text' : 'bad-text'}">${fmt(tx.status)}</td>
-        <td>${fmt(tx.served_by || tx.handled_by || tx.forwarded_from)}</td>
-        <td>${fmt(tx.before)}</td>
-        <td>${fmt(value)}</td>
-        <td>${fmt(tx.last_modified)}</td>
-        <td>${fmt(tx.last_origin)}</td>
-        <td>${fmt(tx.started_ms)}</td>
-        <td>${fmt(tx.ended_ms)}</td>
-        <td>${note}</td>
-      </tr>`;
-    }).join('')
-    : '<tr><td colspan="12" class="muted">No transactions recorded.</td></tr>';
-
-  renderChecks($('rec-checks'), result.consistency?.checks || []);
-
-  const notes = result.notes || [];
-  $('rec-notes').innerHTML = notes.length
-    ? notes.map((note) => `<li>${esc(note)}</li>`).join('')
-    : '<li class="muted">No notes.</li>';
-
-  $('rec-snapshots').textContent = JSON.stringify(result.snapshots || {}, null, 2);
-  $('rec-replication').textContent = JSON.stringify({
-    expected_winner: result.expected_winner,
-    during_disagreed: result.during_disagreed,
-    outbox: result.replication,
-  }, null, 2);
-}
-
-$('rec-download').addEventListener('click', () => {
-  if (!recResult) return;
-  const blob = new Blob([JSON.stringify(recResult, null, 2)], { type: 'application/json' });
-  const anchor = document.createElement('a');
-  anchor.href = URL.createObjectURL(blob);
-  anchor.download = `${recResult.run_id || 'recovery-result'}.json`;
-  anchor.click();
-  URL.revokeObjectURL(anchor.href);
 });
 
 // --------------------------------------------------------------------- boot
@@ -808,5 +674,5 @@ function tickClock() {
     if (nodePill) nodePill.textContent = 'node: unavailable';
   }
 
-  await Promise.all([loadRecords(), loadReports(), loadLab(), loadRecovery()]);
+  await Promise.all([loadRecords(), loadReports(), loadLab()]);
 })();

@@ -116,20 +116,6 @@ async function localTrips(req, res) {
   });
 }
 
-async function localTripById(tripId) {
-  const rows = await db.query(
-    'SELECT trip_id, total_amount, last_modified, last_origin, is_deleted FROM trips WHERE trip_id = ?',
-    [tripId]
-  );
-  return rows[0] || null;
-}
-
-async function localTrip(req, res) {
-  const tripId = Number(req.params.id);
-  if (!Number.isSafeInteger(tripId)) throw new HttpError(400, 'trip_id must be an integer');
-  res.json({ node: cfg.nodeId, row: await localTripById(tripId) });
-}
-
 async function clusterTrips(req, res) {
   const filters = filtersFrom(req.query);
   let readFromShards = false;
@@ -326,22 +312,6 @@ async function clusterFlags(req, res) {
   res.json({ node: cfg.nodeId, nodes: Object.fromEntries(entries) });
 }
 
-async function clusterLocalTrip(req, res) {
-  const node = toText(req.query.node);
-  const tripId = Number(req.query.trip_id);
-  if (!NODES.includes(node)) throw new HttpError(400, `node must be one of: ${NODES.join(', ')}`);
-  if (!Number.isSafeInteger(tripId)) throw new HttpError(400, 'trip_id must be an integer');
-
-  let row;
-  if (node === cfg.nodeId) {
-    row = await localTripById(tripId);
-  } else {
-    const { data } = await transport.get(node, `/api/local/trip/${tripId}`);
-    row = data.row || null;
-  }
-  res.json({ node, trip_id: tripId, row });
-}
-
 async function setClusterFlag(req, res) {
   const { node } = req.body || {};
   if (!NODES.includes(node)) throw new HttpError(400, `node must be one of: ${NODES.join(', ')}`);
@@ -422,7 +392,6 @@ async function flushAll(req, res) {
 }
 
 router.get('/api/local/trips', wrap(localTrips));
-router.get('/api/local/trip/:id', wrap(localTrip));
 router.get('/api/local/stats', wrap(async (req, res) => {
   res.json({ node: cfg.nodeId, stats: await localStats() });
 }));
@@ -433,7 +402,6 @@ router.get('/api/cluster/summary', wrap(async (req, res) => {
   res.json(await clusterSummaryData());
 }));
 router.get('/api/cluster/flags', wrap(clusterFlags));
-router.get('/api/cluster/local-trip', wrap(clusterLocalTrip));
 router.post('/api/cluster/flags', wrap(setClusterFlag));
 router.get('/api/cluster/outbox', wrap(clusterOutbox));
 router.post('/api/cluster/flush', wrap(flushAll));
