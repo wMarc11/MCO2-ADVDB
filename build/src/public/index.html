@@ -1,36 +1,237 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
-  <title>STADVDB MCO2</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>STADVDB MCO2 - Distributed Trips Database</title>
+  <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <h1>STADVDB MCO2</h1>
+  <header class="hero">
+  </header>
 
-  <p>Node: <strong id="node">...</strong></p>
-  <p>Role: <strong id="role">...</strong></p>
-  <p>Fragment: <strong id="fragment">...</strong></p>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="records" role="tab">Records</button>
+    <button class="tab" data-tab="reports" role="tab">Reports</button>
+    <button class="tab" data-tab="lab" role="tab">Concurrency Tests</button>
+    <button class="tab" data-tab="crash-setting" role="tab">Crash setting</button>
+  </nav>
 
-  <h2>Trips</h2>
-  <pre id="trips">loading...</pre>
+  <main>
+    <!-- RECORDS -->
+    <section class="panel tab-panel active" id="panel-records">
+      <div class="editor" id="editor">
+        <div class="panel-head">
+          <h3 id="editor-title">New record</h3>
+          <div class="row-actions">
+            <button id="editor-cancel" class="ghost" type="button">Clear</button>
+          </div>
+        </div>
+        <form id="record-form" class="form-grid">
+          <label>Trip ID <input id="r-id" type="number" placeholder="leave blank to auto-assign"></label>
+          <label>Vendor <input id="r-vendor" type="text" required></label>
+          <label>Pickup <input id="r-pickup" type="text" placeholder="YYYY-MM-DD HH:MM:SS" required></label>
+          <label>Dropoff <input id="r-dropoff" type="text" placeholder="YYYY-MM-DD HH:MM:SS" required></label>
+          <label>Distance <input id="r-distance" type="number" step="0.01" min="0" required></label>
+          <label>Total amount <input id="r-amount" type="number" step="0.01" required></label>
+          <div class="row-actions span-2">
+            <button type="submit" id="editor-save">Insert record</button>
+            <span id="editor-msg" class="muted"></span>
+          </div>
+        </form>
+      </div>
 
-  <script>
-    fetch('/api/health')
-      .then(r => r.json())
-      .then(h => {
-        document.getElementById('node').textContent = h.node;
-        document.getElementById('role').textContent = h.role;
-        document.getElementById('fragment').textContent = h.fragment;
-      });
+      <div class="panel-head">
+        <h2>Search records</h2>
+      </div>
 
-    fetch('/api/trips?limit=5')
-      .then(r => r.json())
-      .then(d => {
-        document.getElementById('trips').textContent = JSON.stringify(d.rows, null, 2);
-      })
-      .catch(e => {
-        document.getElementById('trips').textContent = 'DB not available yet: ' + e.message;
-      });
-  </script>
+      <form id="filter-form" class="filters">
+        <label>Search <input id="f-q" type="text" placeholder="vendor or trip id"></label>
+        <label>Vendor <input id="f-vendor" type="text" placeholder="exact vendor name" list="vendor-list"></label>
+        <datalist id="vendor-list"></datalist>
+        <label>Min amount <input id="f-min" type="number" step="0.01" placeholder="0.00"></label>
+        <label>Max amount <input id="f-max" type="number" step="0.01" placeholder="0.00"></label>
+        <label>From <input id="f-from" type="text" placeholder="YYYY-MM-DD"></label>
+        <label>To <input id="f-to" type="text" placeholder="YYYY-MM-DD"></label>
+        <label class="inline"><input id="f-deleted" type="checkbox"> Include deleted</label>
+        <div class="row-actions">
+          <button type="submit">Search</button>
+          <button type="button" id="reset-filters" class="ghost">Reset</button>
+        </div>
+      </form>
+
+      <div id="records-msg" class="status muted"></div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Trip ID</th><th>Vendor</th><th>Pickup</th><th>Dropoff</th>
+              <th>Distance</th><th>Total</th><th>Last modified</th><th>Origin</th><th>Deleted</th><th></th>
+            </tr>
+          </thead>
+          <tbody id="records-body">
+            <tr><td colspan="10" class="muted">Loading records...</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="pager">
+        <button id="page-prev" class="ghost" type="button">Previous</button>
+        <span id="page-info" class="muted">-</span>
+        <button id="page-next" class="ghost" type="button">Next</button>
+      </div>
+
+    </section>
+
+    <!-- REPORTS -->
+    <section class="panel tab-panel" id="panel-reports">
+      <div class="panel-head">
+        <h2>Text-based reports</h2>
+      </div>
+
+      <form id="report-form" class="filters">
+        <label class="grow">Report <select id="report-select"></select></label>
+        <div class="row-actions"><button type="submit">Run report</button></div>
+      </form>
+
+      <p id="report-description" class="muted"></p>
+      <div id="reports-msg" class="status muted"></div>
+
+      <div class="table-wrap">
+        <table>
+          <thead id="report-head"><tr><th>Run a report to see results.</th></tr></thead>
+          <tbody id="report-body"><tr><td class="muted">No report yet.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- LAB -->
+    <section class="panel tab-panel" id="panel-lab">
+      <div class="panel-head">
+        <h2>Concurrency tests</h2>
+        <div class="row-actions">
+          <label>Trip ID <input id="lab-id" type="number" min="1" max="4294967295" step="1" value="9202"></label>
+          <label>Isolation level
+            <select id="lab-isolation">
+              <option value="READ UNCOMMITTED">READ UNCOMMITTED</option>
+              <option value="READ COMMITTED">READ COMMITTED</option>
+              <option value="REPEATABLE READ" selected>REPEATABLE READ</option>
+              <option value="SERIALIZABLE">SERIALIZABLE</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div id="case-list" class="cases"><p class="muted">Loading cases...</p></div>
+      <div id="lab-result-banner" class="lab-result-banner pending" aria-live="polite">
+        <div class="lab-result-heading">
+          <strong id="lab-case-label"></strong>
+        </div>
+        <p id="lab-reason" class="lab-reason"></p>
+        <div id="lab-status" class="status muted"></div>
+      </div>
+
+      <div class="lab-query-grid" id="lab-query-results">
+        <article class="lab-query-card" data-node="hera">
+          <h3>Hera</h3>
+          <p class="muted">SQL statement(s)</p>
+          <pre class="code lab-query-statement"></pre>
+          <div class="node-copy-note muted"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Field</th>
+                  <th>Stored locally</th>
+                  <th>Returned by read</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="lab-query-card" data-node="artemis">
+          <h3>Artemis</h3>
+          <p class="muted">SQL statement(s)</p>
+          <pre class="code lab-query-statement"></pre>
+          <div class="node-copy-note muted"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Field</th>
+                  <th>Stored locally</th>
+                  <th>Returned by read</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+
+        <article class="lab-query-card" data-node="athena">
+          <h3>Athena</h3>
+          <p class="muted">SQL statement(s)</p>
+          <pre class="code lab-query-statement"></pre>
+          <div class="node-copy-note muted"></div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Field</th>
+                  <th>Stored locally</th>
+                  <th>Returned by read</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+      </div>
+
+      <div class="lab-phase-grid">
+        <article class="lab-phase-card">
+          <h3>Before</h3>
+          <p id="lab-phase-before"></p>
+        </article>
+        <article class="lab-phase-card">
+          <h3>During</h3>
+          <p id="lab-phase-during"></p>
+        </article>
+        <article class="lab-phase-card">
+          <h3>After</h3>
+          <p id="lab-phase-after"></p>
+        </article>
+      </div>
+
+    </section>
+
+    <!-- CRASH SETTING -->
+    <section class="panel tab-panel" id="panel-crash-setting">
+      <div class="panel-head">
+        <h2>Crash setting</h2>
+      </div>
+
+      <article class="case-card">
+        <div class="row-actions">
+          <label>Node to isolate
+            <select id="rec-manual-node">
+              <option value="hera">hera</option>
+              <option value="artemis">artemis</option>
+              <option value="athena">athena</option>
+            </select>
+          </label>
+          <button id="rec-block-inbound">Block inbound</button>
+          <button id="rec-restore-replay">Restore inbound &amp; replay</button>
+        </div>
+        <div id="rec-manual-status" class="status muted"></div>
+        <pre id="rec-manual-proof" class="code"></pre>
+      </article>
+    </section>
+  </main>
+
+  <script src="./app.js"></script>
 </body>
 </html>

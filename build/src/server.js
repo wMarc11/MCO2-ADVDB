@@ -5,18 +5,21 @@ const cfg = require('./config');
 const db = require('./db');
 const replicationRoutes = require('./routes/replication');
 const replicationController = require('./controllers/replication_controller');
+const catalogController = require('./controllers/catalog_controller');
+const reportsController = require('./controllers/reports_controller');
+const demoController = require('./controllers/demo_controller');
 const repl = require('./controllers/replication_helpers');
+const { wrap } = require('./controllers/controller_utils');
 
 const app = express();
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
 app.use(replicationController.router);
+app.use(catalogController.router);
+app.use(reportsController.router);
+app.use('/api/demo', demoController);
 app.use('/replicate', replicationRoutes);
-
-function wrap(fn) {
-  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
-}
 
 // Quick proof that the correct node is alive
 app.get('/api/health', (req, res) => {
@@ -28,15 +31,8 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// Read a few live rows from THIS node's local MySQL
-app.get('/api/trips', wrap(async (req, res) => {
-  const limit = Math.max(1, Math.min(Number(req.query.limit) || 10, 100));
-  const rows = await db.query(
-    'SELECT * FROM trips WHERE is_deleted = 0 ORDER BY trip_id LIMIT ?',
-    [limit]
-  );
-  res.json({ node: cfg.nodeId, rows });
-}));
+// The cluster-wide record listing lives in catalog_controller.js so that every
+// node can serve all records, not just its own fragment.
 
 // Count and total live rows, used to inspect this node's local copy.
 app.get('/api/verify', wrap(async (req, res) => {
@@ -50,7 +46,13 @@ app.get('/api/verify', wrap(async (req, res) => {
 // Catch errors and return JSON instead of crashing
 app.use((err, req, res, next) => {
   console.error(`[${cfg.nodeId}]`, err.message);
-  res.status(err.status || 500).json({ error: err.message, node: cfg.nodeId });
+  const body = { error: err.message, node: cfg.nodeId };
+  // Include OCC version details so a client can refresh and retry.
+  if (err.expected_last_modified !== undefined) {
+    body.expected_last_modified = err.expected_last_modified;
+    body.current_last_modified = err.current_last_modified;
+  }
+  res.status(err.status || 500).json(body);
 });
 
 app.listen(cfg.port, () => {

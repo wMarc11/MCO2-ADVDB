@@ -25,7 +25,7 @@ async function query(sql, params = []) {
 
 // Only these values may be interpolated into SET TRANSACTION. The isolation
 // level comes from an HTTP body, so it must never be concatenated unchecked.
-const ISOLATION_LEVELS = new Set([
+const ISOLATION_LEVELS = Object.freeze([
   'READ UNCOMMITTED',
   'READ COMMITTED',
   'REPEATABLE READ',
@@ -34,7 +34,7 @@ const ISOLATION_LEVELS = new Set([
 
 function isolationLevel(value) {
   const level = String(value || 'REPEATABLE READ').trim().toUpperCase();
-  if (!ISOLATION_LEVELS.has(level)) {
+  if (!ISOLATION_LEVELS.includes(level)) {
     const err = new Error('Invalid isolation level');
     err.status = 400;
     throw err;
@@ -59,4 +59,4 @@ async function withTransaction(fn, { isolation = 'REPEATABLE READ' } = {}) {
   }
 }
 
-module.exports = { pool, query, withTransaction };
+module.exports = { pool, query, withTransaction, isolationLevel, ISOLATION_LEVELS };
